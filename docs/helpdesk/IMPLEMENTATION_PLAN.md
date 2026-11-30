@@ -237,3 +237,13 @@ Ticket audit продолжается до закрытия следующих �
 7. При оценке importer removal учитывать не только экраны Guided Setup, но и backend services, Sequencer units, legacy import routes и attachment download/inline processing. Повторный импорт и частичные ошибки требуют отдельной проверки.
 8. Перед изменениями завершить inventory моделей HasAttachments и Store consumers; проверить merged source purge и Store reference integrity.
 9. Верификация должна включать Store/Store::File/provider specs, KB attachment requests, Taskbar cleanup, AI ReadAttachment, importer attachments/inline images и Ticket Merge. До фактического запуска тесты остаются открытыми.
+
+
+## 16. Уточнение плана: attachment ownership и безопасное удаление
+
+1. Не считать глобальное подключение HasAttachments доказательством использования вложений моделью: cleanup по умолчанию выключен и включается через `attachments_cleanup!` либо собственный callback.
+2. Сохранить разные lifecycle paths: KB Answer/Translation::Content используют generic cleanup; Ticket::Article удаляет оба Store owner namespaces собственным callback; Taskbar использует UploadCache/form_id.
+3. При удалении Ticket учитывать `articles dependent: :destroy` и Article callback; при Merge исходные Article уже переназначены target и не принадлежат source Ticket.
+4. До изменения Merge/delete логики добавить или выполнить regression coverage обычных attachments + raw RFC822 Store object через Merge, удаление source и удаление target.
+5. Не менять Store provider code без fault-injection проверки последовательностей provider write / DB metadata / source delete. Эти операции не образуют единую транзакцию между PostgreSQL и DB/FS/S3.
+6. Завершить полный owner inventory локальным поиском по checkout. GitHub code search без результатов не является подтверждением отсутствия дополнительных consumers.
