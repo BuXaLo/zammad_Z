@@ -176,3 +176,16 @@ Snipe-IT рассматривается как будущая интеграци
 4. baseline backend и frontend tests.
 
 До выполнения этих пунктов нельзя считать Ticket audit закрытым или утверждать, что какой-либо backend/job безопасно удалить. Текущие подтверждённые результаты и точные пути исходников ведутся в `docs/helpdesk/ARCHITECTURE.md` и `docs/helpdesk/AUDIT_PROGRESS.md`.
+
+
+## 11. Уточнение плана после аудита вложений
+
+Ticket audit продолжается до закрытия следующих технических границ:
+
+1. **Store и attachments:** сохранить общую storage infrastructure (DB/File/S3), SHA-256 deduplication, reference-aware deletion, streaming downloads, preview и permission checks. Не удалять Store/provider/UploadCache как часть упрощения Ticket UI.
+2. **UploadCache и API:** учитывать параллельные REST и GraphQL upload paths, ownership by current user/form id, authorization policies и frontend consumers.
+3. **Article semantics:** сохранить inline cid: resolution, inline_attachments REST field, raw email attachments и search indexing constraints.
+4. **Split/merge/import:** закончить call graph и тестовые сценарии переноса файлов, inline references, deduplication и cleanup; отдельно исследовать import mode и postmaster follow-up.
+5. **Проверки:** выполнить backend, GraphQL, REST и frontend/system specs на воспроизводимой установке. Статический список spec paths не считается успешным прогоном.
+
+Следующий подэтап — завершение split/import/postmaster и legacy REST consumers. До этого не переходить к физическому отключению Ticket-adjacent компонентов.
