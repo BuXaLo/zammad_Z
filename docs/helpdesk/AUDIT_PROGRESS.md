@@ -472,3 +472,40 @@ Attachment/storage: **основная модель хранения, upload cac
 - [ ] Запустить Store, provider, KB attachments, AI ReadAttachment, importer attachment и Ticket merge specs.
 
 **Ограничения:** GitHub code search не дал пригодного индексированного результата для этой ветки; inventory получен чтением tree и исходников. Это подтверждённые пути, но не доказательство исчерпывающего поиска всех Store consumers. Функциональные изменения и тестовые запуски не выполнялись.
+
+
+## Этап 7. Attachment ownership, Merge retention и provider failure boundaries — 2026-11-30
+
+**Цель:** уточнить, какие модели действительно включают автоматическую очистку, как удаление Ticket влияет на вложения и какие границы транзакционности есть у provider operations.
+
+### Прочитанные исходники и тесты
+
+- `app/models/application_model/has_attachments.rb`, `application_model.rb` — глобальный concern, default cleanup false, opt-in callback и attachments buffer.
+- `app/models/ticket.rb`, `ticket/article.rb`, `ticket/merge_history.rb`, `services/service/ticket/merge.rb` — dependent Article destruction, custom Store cleanup, Merge semantics.
+- `app/models/knowledge_base/answer.rb`, `knowledge_base/answer/translation.rb`, `knowledge_base/answer/translation/content.rb`, `concerns/has_rich_text.rb` — KB owner records и rich-text cleanup.
+- `app/models/taskbar.rb`, `taskbar/has_attachments.rb`, `ai/stored_result.rb` — Taskbar UploadCache и AI stored result.
+- `app/models/store.rb`, `store/file.rb`, DB/FS/S3 providers — reference lifecycle и provider sequencing.
+- `spec/models/store_spec.rb`, `store/file_spec.rb`, `spec/graphql/gql/mutations/ticket/merge_spec.rb`, `spec/system/ticket/zoom/merge_spec.rb`, `spec/models/concerns/can_clone_attachments_spec.rb` — существующие regression coverage.
+
+### Подтверждённые результаты
+
+1. HasAttachments включён в ApplicationModel глобально, но `attachments_cleanup` default false. Автоматический after_destroy cleanup выполняется только после явного `attachments_cleanup!`.
+2. В проверенных KB моделях opt-in есть у Answer и Translation::Content. У Translation content уничтожается через dependent destroy; Content очищает собственные Store rows. Rich-text concern отдельно создаёт CID files, подбирает non-inline UploadCache uploads и удаляет неиспользуемые inline CID attachments после save.
+3. Ticket::Article использует собственный after_destroy callback `store_delete`, который удаляет Store owner `Ticket::Article` и raw message owner `Ticket::Article::Mail`. У Ticket связь articles имеет dependent destroy.
+4. Уточнена семантика Merge: source Ticket остаётся в БД в merged state. Существующие Article переносятся через update_all на target Ticket; их IDs не меняются. Служебная merge Article создаётся отдельно на source. Поэтому последующее удаление source Ticket не должно затрагивать перенесённые Article, так как они больше не принадлежат ему.
+5. Проверенные Merge specs не проверяют явно вложения/raw .eml/Store::File integrity при Merge и последующем source deletion. Это отдельный пробел тестового покрытия, не доказательство существующей ошибки.
+6. Store::File.add и Store::File.move выполняют операции с внешним provider и DB metadata последовательностями, не общей распределённой транзакцией. Возможные orphan/partial states требуют fault-injection или повторного запуска specs.
+7. Store и Store::File specs уже содержат coverage dedup, reference-aware deletion, move и checksum repair. В этой сессии они не запускались.
+8. GitHub code search для точечных строк не вернул результатов (поисковый индекс недоступен/не дал matches); поэтому полный перечень всех моделей с `attachments_cleanup!` пока не объявляется исчерпывающим. Установлены конкретные подтверждённые owners, перечисленные выше.
+
+### Открытые задачи
+
+- [ ] Составить исчерпывающий inventory всех явных `attachments_cleanup!` и прямых Store callbacks через локальный ripgrep/CodeGraph в рабочем checkout; GitHub search не считать доказательством отсутствия usages.
+- [ ] Добавить/проверить regression сценарий: Ticket с обычным attachment и raw .eml → Merge → destroy source Ticket → оба Store owners у исходной Article сохранены и доступны на target.
+- [ ] Проверить удаление target Ticket и фактическую очистку всех перенесённых Article attachments, учитывая shared Store::File references.
+- [ ] Проверить Store::File.add fault points: provider write success + DB create failure; verify read failure; dedup race.
+- [ ] Проверить Store::File.move fault points: target write failure, DB provider update failure, source delete failure, retry semantics.
+- [ ] Завершить REST consumers/mobile inventory и importer partial failure/retry audit.
+- [ ] Запустить релевантные RSpec после получения подходящего локального окружения; пока тесты не запускались.
+
+**Ограничения:** анализ статический по исходникам GitHub. Локальный checkout, ripgrep, runtime DB/provider и выполнение RSpec в этом проходе недоступны/не выполнялись. Функциональный код не менялся.
