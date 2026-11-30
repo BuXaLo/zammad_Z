@@ -204,3 +204,13 @@ Ticket audit продолжается до закрытия следующих �
 7. **Verification:** запускать split shared examples, email parser/filter specs, import specs, UploadCache cleanup specs, REST request/policy specs и frontend tests. До выполнения не отмечать аудит завершённым.
 
 Функциональный код по-прежнему не меняется на этапе аудита.
+
+
+## 13. Уточнение плана: email threading, merge и REST compatibility
+
+1. **Email follow-up:** при сохранении почтового канала учитывать Ticket number, Message-ID/MD5, References, In-Reply-To, subject matching, optional body/attachment lookup, auto-response и ticket_hook_position. Сохранить FollowUpPossibleCheck, FollowUpAssignment, FollowUpMerged и BounceFollowUpCheck, пока не доказано обратное.
+2. **Merge:** считать штатной семантикой перенос существующих Article rows на target Ticket с сохранением Article IDs и Store ownership. Не копировать attachments при merge без отдельной причины; обязательно сохранять Mentions, Links, ExternalSync, history, realtime и разрешённые merged-ticket download paths.
+3. **Split:** не путать с Merge: Split создаёт новую Article/Ticket context и копирует вложения через UploadCache; Merge переиспользует существующие Article rows.
+4. **Legacy REST:** сохранить совместимость Article model и UploadCache endpoints до завершения полного inventory Backbone/CoffeeScript, mobile legacy и external API consumers. GraphQL для нового desktop UI не доказывает отсутствие REST dependencies.
+5. **Cleanup job:** найти scheduler trigger для UploadCacheCleanupJob и проверить Taskbar exclusion на runtime. Не менять retention period без подтверждения продуктовых требований.
+6. **Verification:** добавить отдельные тестовые сценарии follow-up threading, merged source downloads, Article/store references after merge, raw email attachments, legacy upload/delete and cleanup. Не отмечать эти проверки завершёнными до фактического запуска.
