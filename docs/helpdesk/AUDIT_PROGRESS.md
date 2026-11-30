@@ -428,3 +428,47 @@ Attachment/storage: **основная модель хранения, upload cac
 - [ ] Запустить UploadCache cleanup, Postmaster, follow-up, merge, REST и frontend tests в локальном окружении; запусков в этом этапе не было.
 
 **Статус:** документационный inventory завершён для имеющихся инструкций; scheduler registration UploadCacheCleanupJob найден статически. Runtime и тестовые проверки остаются открытыми.
+
+
+## Этап 6. Store consumers, storage providers и importer attachments — 2026-11-30
+
+**Объём:** статически прослежены общая модель Store, бинарное хранение, lifecycle вложений, Knowledge Base, Taskbar, AI read tool, search indexing, GraphQL ticket attachments и механизмы вложений в OTRS/Freshdesk/Kayako/Zendesk importers.
+
+### Прочитанные исходники
+
+- `app/models/application_model.rb`, `app/models/application_model/has_attachments.rb` — глобальный concern HasAttachments.
+- `app/models/store.rb`, `app/models/store/file.rb`, `app/models/store/object.rb` — metadata, content dedup, lifecycle.
+- `app/models/store/provider/db.rb`, `file.rb`, `s3.rb`, `s3/config.rb`, `s3/upload.rb` — физические providers и streaming.
+- `app/controllers/application_controller/has_download/store_file_body.rb`, `attachments_controller.rb`, `knowledge_base/answer/attachments_controller.rb`, `upload_caches_controller.rb` — download/upload paths.
+- `lib/upload_cache.rb`, `app/jobs/upload_cache_cleanup_job.rb`, `app/services/service/upload_cache/add.rb`, GraphQL UploadCache mutations — temporary upload flow.
+- `app/models/knowledge_base/answer.rb`, `knowledge_base/answer/translation/content.rb`, `concerns/has_rich_text.rb` — KB normal/rich-text/inline attachments.
+- `app/models/taskbar.rb`, `taskbar/has_attachments.rb` — persisted draft uploads.
+- `app/services/service/ai/tool/read_attachment.rb`, reader classes, `app/graphql/gql/queries/ticket/attachments.rb` — AI and GraphQL attachment access.
+- `app/models/ticket/article.rb`, `concerns/can_clone_attachments.rb`, `concerns/can_lookup_search_index_attributes_with_attachments.rb` — Ticket attachment lifecycle, cloning and indexing.
+- OTRS `lib/import/otrs/article/attachment_factory.rb`; Freshdesk/Kayako attachment and inline-image units; Zendesk comment attachment sequencer units.
+
+### Подтверждённые результаты
+
+1. HasAttachments включён в базовый ApplicationModel. Но cleanup не универсален: удаление включается моделью через `attachments_cleanup!` или отдельным callback. Не делать вывод, что каждый наследник хранит attachments.
+2. Ticket::Article вручную удаляет Store object `Ticket::Article` и raw email object `Ticket::Article::Mail` в after_destroy. Merge сохраняет Article IDs, поэтому эти Store references сохраняются. Удаление исходных Article после merge потенциально затрагивает вложения; это требует dedicated tests и проверки, что merged source Articles не уничтожаются преждевременно.
+3. KnowledgeBase::Answer и Translation::Content включают attachments_cleanup!. Rich-text inline CID attachments создаются/сопоставляются отдельно, удаляются при исчезновении из body; обычные UploadCache uploads переносятся при save. KB endpoints также позволяют clone_to_form.
+4. Taskbar attachments — UploadCache, связанный с form_id. При уничтожении Taskbar cache очищается; cleanup job сохраняет form IDs, которые ещё используются Taskbar.
+5. Store::File deduplicates binary content по SHA-256. Store metadata rows могут делить один Store::File. Удаление Store row не должно удалять binary content, пока существуют другие references.
+6. Provider abstraction поддерживает DB, filesystem и S3. Store::File предоставляет streaming, bytesize, checksum verification и migration между providers. S3 использует multipart upload для файлов выше max_chunk_size.
+7. Download streaming не буферизует весь файл. AI read tool проверяет доступ через Ticket messages и attachment list; GraphQL ticketAttachments использует permission-aware Article list и исключает inline/original-format attachments.
+8. Search indexing вложений ограничен ignored types/extensions, per-file size и общим payload limit.
+9. Importers пишут вложения напрямую в Store: OTRS декодирует Base64; Freshdesk/Kayako скачивают файлы параллельно; Zendesk использует sequencer attachment units. Inline images проходят отдельный download/sanitize pipeline.
+10. Freshdesk/Kayako/Zendesk используют количество attachments как часть fast skip check и удаляют существующие non-inline attachments перед повторной синхронизацией, если counts отличаются. Это требует сценариев partial failure/retry; равное количество не доказывает идентичность содержимого.
+
+### Открытые задачи
+
+- [ ] Проверить полный список моделей, реально использующих HasAttachments/attachments_cleanup!, не ограничиваться подтверждёнными KB/Ticket/Taskbar примерами.
+- [ ] Проверить удаление merged source Ticket/Article и сохранность Store references при purge/history cleanup.
+- [ ] Проверить concurrency и rollback между Store metadata и DB/FS/S3 provider writes/deletes.
+- [ ] Проверить S3/FS/DB provider behavior и Store::File dedup/reference deletion на соответствующих specs; ничего не запускалось.
+- [ ] Проверить importer partial failure/retry, inline images и attachment count shortcut отдельными specs.
+- [ ] Дособрать REST consumers для mobile legacy и external integrations.
+- [ ] Получить runtime storage_provider, S3 configuration status, Scheduler и Settings на чистой установке.
+- [ ] Запустить Store, provider, KB attachments, AI ReadAttachment, importer attachment и Ticket merge specs.
+
+**Ограничения:** GitHub code search не дал пригодного индексированного результата для этой ветки; inventory получен чтением tree и исходников. Это подтверждённые пути, но не доказательство исчерпывающего поиска всех Store consumers. Функциональные изменения и тестовые запуски не выполнялись.
