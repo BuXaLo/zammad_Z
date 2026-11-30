@@ -266,3 +266,49 @@ Ticket lifecycle: **частично исследован; основные writ
 ### Статус
 
 Ticket lifecycle: **основные доменные и side-effect цепочки изучены статически; аудит остаётся частичным до runtime snapshot, legacy REST consumer map и выполнения baseline tests.**
+
+
+## Этап 4. Ticket attachments / Store / UploadCache — статический проход
+
+**Дата:** 2026-11-30  
+**Источник:** helpdesk/stable-foundation / stable 7.3.0. Только чтение исходников и Git tree; функциональный код не менялся, тесты не запускались.
+
+### Изученные файлы
+
+- app/models/store.rb, app/models/store/file.rb, app/models/store/object.rb
+- app/models/store/provider/db.rb, app/models/store/provider/file.rb, app/models/store/provider/s3.rb
+- app/models/application_model/has_attachments.rb, app/models/ticket/article.rb, app/models/ticket/article/assets.rb
+- app/models/concerns/can_clone_attachments.rb, lib/upload_cache.rb, app/services/service/upload_cache/add.rb
+- app/controllers/attachments_controller.rb, app/controllers/upload_caches_controller.rb, app/controllers/ticket_articles_controller.rb
+- app/controllers/application_controller/has_download.rb, app/controllers/application_controller/has_download/download_file.rb, app/controllers/application_controller/has_download/store_file_body.rb
+- app/policies/store_policy.rb, app/policies/upload_cache_policy.rb, app/policies/controllers/attachments_controller_policy.rb
+- app/graphql/gql/types/stored_file_type.rb, upload input types, app/graphql/gql/queries/ticket/attachments.rb, app/graphql/gql/mutations/form/upload_cache/add.rb
+- app/models/form_updater/concerns/applies_split_ticket_article.rb, app/controllers/concerns/clones_ticket_article_attachments.rb, app/services/service/ticket/merge.rb
+- Routes: config/routes/attachments.rb, config/routes/upload_cache.rb
+
+### Подтверждённые выводы
+
+1. Store — метаданные/владелец файла; Store::File — SHA-256-addressed content. Одинаковое содержимое дедуплицируется, физический объект удаляется только после удаления последней Store reference.
+2. Подтверждены storage providers DB, File и S3. File provider хранит данные под storage/fs с правами 0600; provider selection управляется storage_provider. Это не runtime snapshot и не подтверждение настроек конкретной инсталляции.
+3. Article хранит обычные attachments и raw email в разных Store object namespaces. Article destroy удаляет оба набора через callbacks.
+4. HTML cid: inline refs преобразуются в download URLs; REST contract сохраняет отдельный inline_attachments field. Вложения также индексируются с лимитами и фильтрами.
+5. UploadCache — временный Store owner по form id, scoped по current user. Add service авторизует копируемые attachments; REST и GraphQL upload paths сосуществуют.
+6. Split FormUpdater копирует исходные Article attachments в form cache, формирует rich-text body с cache URLs и применяет link_ticket_id. Это не простое перепривязывание файлов.
+7. Download path проверяет owner policy, Article/Ticket ownership и attachment membership; выдача поддерживает streaming, inline/attachment disposition, preview, CSP и nosniff.
+8. GraphQL Ticket attachments использует Article list с current user и исключает inline/original-format files, дедуплицируя по Store::File.
+9. Merge service проверяет права на обе заявки и делегирует merge_to; storage-reference behavior в merge ещё требуется покрыть явными тестовыми сценариями.
+
+### Открытые вопросы
+
+- [ ] Проверить runtime storage_provider, настройки preview/attachment limits и scheduler cleanup на чистой установке.
+- [ ] Проследить все consumers REST upload/download routes в legacy frontend и внешних integrations.
+- [ ] Завершить split backend mutation/registry call graph и проверить split attachments, inline Content-ID и cleanup form cache.
+- [ ] Проверить import mode: importer attachment factories, raw mail, сохранение/обновление Article и пропуск preview generation.
+- [ ] Проследить postmaster follow-up и Channel::Filter::AttachmentReferenceRemove для inline reference cleanup.
+- [ ] Проверить merge: Store rows, shared Store::File references, source ticket/article retention и download links после merge.
+- [ ] Проследить все consumers Store за пределами Ticket: Knowledge Base, AI read_attachment, user/profile assets и прочие модели с HasAttachments.
+- [ ] Запустить перечисленные Store/UploadCache/Article/REST/GraphQL/system specs в локальном воспроизводимом окружении.
+
+### Статус
+
+Attachment/storage: **основная модель хранения, upload cache, REST/GraphQL access и Article/split attachment paths статически изучены; аудит остаётся частичным до runtime snapshot, REST consumer inventory, import/postmaster/merge edge cases и тестов.**
