@@ -363,3 +363,135 @@ AI не является полностью изолированным ката�
 4. Не удалять legacy controller/article concern, пока legacy UI или интеграции используют REST.
 5. До изменений собрать baseline выбранных Ticket specs и проверить сценарии создания/обновления через оба API.
 6. Полный аудит callbacks, transaction backends, mail delivery, triggers, scheduler, import mode, merge/split, attachments и frontend write clients остаётся открытым.
+
+
+## 10. Углублённый аудит Ticket: transaction backends, side effects и frontend write clients
+
+**Источник:** `stable`, commit `7cee3241bdea4029fa03d6f7f5addcd0873219ac`. Исследованы исходники, seed-файлы и выбранные spec. Это статический аудит; runtime-конфигурация конкретной БД и запуск тестов не выполнялись.
+
+### 10.1. TransactionDispatcher: механизм событий
+
+`HasTransactionDispatcher` подключает ActiveRecord callbacks `after_create` и `after_update` к `TransactionDispatcher`. Для update формируется событие только при наличии значимых `saved_changes`; список игнорируемых полей задаётся моделью. У Ticket явно игнорируются `updated_at`, `article_count`, `create_article_type_id`, `create_article_sender_id`, `ai_agent_running`.
+
+`Transaction.execute`:
+1. Устанавливает/сохраняет контекст пользователя, interface handle/context, import mode и audit log.
+2. Открывает ActiveRecord transaction и инициализирует PushMessages.
+3. При завершении вызывает `TransactionDispatcher.commit`.
+4. Сбрасывает буфер PushMessages и планирует их доставку через `after_commit`, чтобы клиент не получил событие до фактической фиксации данных; при rollback доставка не выполняется.
+
+`TransactionDispatcher.perform`:
+- забирает события из `EventBuffer` и группирует изменения;
+- синхронные backends загружает из Settings area `Transaction::Backend::Sync` и запускает в рамках dispatch;
+- асинхронную часть планирует через `TransactionJob.perform_later` только после commit;
+- backend разрешается через `ApplicationLib.load_adapter(..., namespace: Transaction)`;
+- исключения backend логируются и не пробрасываются наружу из `execute_single_backend`;
+- перед выполнением backend очищается UserInfo context, чтобы не протекал пользовательский/asset access context.
+
+### 10.2. Backends, объявленные в stable seed
+
+`db/seeds/settings.rb` регистрирует следующие backend settings (это исходные seed defaults, а не утверждение о фактических значениях в развёрнутой БД):
+
+| Setting | Area | Класс | Назначение |
+|---|---|---|---|
+| `0100_trigger` | Sync | `Transaction::Trigger` | Событийные triggers |
+| `0100_notification` | Async | `Transaction::Notification` | Уведомления исполнителям |
+| `1000_signature_detection` | Async | `Transaction::SignatureDetection` | Определение подписи клиента |
+| `9000_clearbit_enrichment` | Async | `Transaction::ClearbitEnrichment` | Обогащение данных Clearbit |
+| `9100_cti_caller_id_detection` | Async | `Transaction::CtiCallerIdDetection` | Caller ID для CTI |
+| `9200_time_based_trigger` | Async | `Transaction::TimeBasedTrigger` | Time-based triggers |
+
+Важное уточнение: реальный список активных backend-ов и их состояние в конкретной установке нужно читать из таблицы Settings. Seed-файл показывает регистрацию исходных настроек, но не гарантирует, что администратор не менял значения.
+
+### 10.3. Triggers и уведомления
+
+- `Transaction::Trigger` обрабатывает только события Ticket, пропускает import mode, загружает Ticket/Article и выбирает активные triggers по activator `action`.
+- `Ticket.perform_triggers` проверяет selector conditions, исполняет `perform_changes`, контролирует повторное выполнение trigger IDs и ограничивает глубину циклов настройкой `ticket_trigger_recursive_max_loop`.
+- Внутри trigger dispatch backend уведомлений временно отключён, чтобы управлять auto-response и предотвращать дублирование; поведение зависит от article preferences и trigger actions.
+- `Transaction::TimeBasedTrigger` допускает только типы `reminder_reached`, `escalation`, `escalation_warning` и использует activator `time`.
+- `Transaction::Notification` подбирает получателей по членству в группе, owner, mentions, out-of-office replacements и индивидуальным notification settings. Онлайн-уведомления и email/history имеют раздельную обработку; email delivery failures логируются.
+- В `db/seeds/triggers.rb` default trigger auto-reply на новые обращения активен; trigger follow-up и owner-change notification в seed выключены. Runtime-активность может отличаться после настройки администратора.
+
+### 10.4. Scheduler и SLA/escalation
+
+`db/seeds/schedulers.rb` содержит активные расписания:
+- `Ticket.process_pending` — каждые 15 минут;
+- `Ticket.process_escalation` — каждые 5 минут;
+- `Ticket.process_auto_unassign` — каждые 10 минут.
+
+`Ticket.process_pending` переводит заявки из pending action в следующий state, а для pending reminder запускает `TransactionJob.perform_now` с типом `reminder_reached`. `Ticket.process_escalation` запускает `escalation` либо `escalation_warning`. `Ticket::Escalation` пересчитывает SLA/escalation attributes после commit. Auto-unassign сбрасывает owner в системного пользователя после таймаута группы.
+
+Таким образом, отключение Scheduler, TransactionJob или time-based backend затрагивает не только уведомления, но и переходы состояний, SLA и автоматическое снятие исполнителя.
+
+### 10.5. Article communication jobs
+
+`Ticket::Article` подключает отдельные after-create-commit enqueue concerns:
+- email → `TicketArticleCommunicateEmailJob`;
+- Facebook → `CommunicateFacebookJob`;
+- SMS → `CommunicateSmsJob`;
+- Telegram → `CommunicateTelegramJob`;
+- WhatsApp → `CommunicateWhatsappJob`.
+
+Email concern пропускает import mode, postmaster-created articles, customer sender и non-email article type. Email job доставляет через channel, записывает delivery status и при превышении retry threshold создаёт system note и переводит Ticket в default follow-up state. Поэтому Article creation и channel communication — разные, связанные, но не тождественные операции.
+
+### 10.6. Merge и история
+
+`Service::Ticket::Merge` проверяет права на source/target через Pundit, затем вызывает `Ticket#merge_to`. Внутри `Transaction.execute(context: 'merge')`:
+- переносит Article на target ticket;
+- обновляет счётчик статей и историю обеих заявок;
+- создаёт merge article;
+- переносит mentions и links с удалением дубликатов;
+- переносит ExternalSync references;
+- переводит source ticket в state type `merged` и снимает owner;
+- добавляет transaction events для обоих Ticket;
+- публикует Article subscription после завершения всех транзакций.
+
+Это не эквивалент простого изменения `ticket_id` у Article. Merge затрагивает историю, связи, external sync и realtime events.
+
+### 10.7. Search и доступ
+
+`Ticket::Search` использует `CanSearch` и `TicketPolicy::ReadScope`. Для customer search явно ограничены поля Ticket и Article; внутренние articles исключаются, а условия по скрытым атрибутам могут переводить запрос в agent-group access scope. Для agents учитываются доступные группы.
+
+`Ticket::SearchIndex` собирает поля Ticket, tags, mentions, checklist, Article и attachments. Статьи индексируются с лимитом выборки до 1000, а payload ограничивается `SearchIndexBackend.payload_too_big?`. В `Ticket::Search` предусмотрен SQL fallback/join путь, поэтому search нельзя сводить к наличию Elasticsearch בלבד.
+
+### 10.8. Frontend Vue write clients: подтверждённый путь
+
+Для desktop Vue подтверждены конкретные клиенты:
+- create: `app/frontend/shared/entities/ticket/composables/useTicketCreate.ts` → `graphql/mutations/create.api.ts` → `ticketCreate`;
+- update: `app/frontend/shared/entities/ticket/composables/useTicketEdit.ts` → `graphql/mutations/update.api.ts` → `ticketUpdate`;
+- merge: `graphql/mutations/merge.api.ts` → `ticketMerge`.
+
+Create composable преобразует form values, object manager attributes, customer, article, attachments, links и shared draft в GraphQL input. Update composable аналогично собирает Ticket/Article input, attachments, object attributes и metadata. На backend GraphQL mutations делегируют в service layer, где выполняются Pundit, Core Workflow, validators, Transaction и Article service.
+
+История Ticket запрашивается через GraphQL query `ticketHistory`. Ticket и Article realtime обновления публикуются серверными subscriptions в after-commit callbacks.
+
+Это подтверждает GraphQL как основной write contract изученного desktop Vue интерфейса. Отдельно остаётся проверить legacy frontend и внешних API consumers, использующих REST `TicketsController`.
+
+### 10.9. Проверенные spec и baseline-кандидаты
+
+Исходники spec просмотрены статически; тесты не запускались:
+- `spec/lib/transaction_dispatcher_spec.rb` — отсутствующие/неверные backend classes, очистка UserInfo, ошибки backend;
+- `spec/models/concerns/has_transaction_dispatcher_spec.rb`;
+- `spec/models/ticket/triggers_subscriptions_spec.rb`;
+- `spec/models/ticket/article/enqueue_communicate_email_job_spec.rb`;
+- `spec/models/ticket/escalation_examples.rb`;
+- `spec/models/ticket/search_spec.rb`;
+- `spec/graphql/gql/mutations/ticket/merge_spec.rb`;
+- ранее найденные Ticket/Article model, create/update service и GraphQL mutation specs.
+
+### 10.10. Вывод для форка
+
+1. Сохранить Transaction/TransactionDispatcher, EventBuffer, backend settings и after-commit semantics.
+2. Не отключать Scheduler/TransactionJob без отдельного анализа SLA, pending states, triggers и auto-unassign.
+3. Не удалять Article communication jobs как часть «упрощения Ticket»: они обеспечивают доставку исходящих сообщений каналам.
+4. Сохранить search access constraints и SQL fallback даже при изменении search UI/backend.
+5. Сохранить merge service целиком; не заменять merge массовым update Article.
+6. Для нового Vue интерфейса использовать штатные GraphQL create/update/merge contracts и services.
+7. REST путь сохранять до инвентаризации legacy frontend и внешних интеграций.
+
+### 10.11. Оставшиеся пробелы
+
+- Runtime snapshot Settings и Scheduler из реальной БД ещё не получен.
+- Не построена полная карта всех backend adapters, job retries и очередей.
+- Не проверены все REST consumers и legacy frontend write flows.
+- Не исследованы полностью split ticket, import mode, mail/postmaster follow-up и attachment storage lifecycle.
+- Baseline RSpec/GraphQL/frontend tests не запускались.
