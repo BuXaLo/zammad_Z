@@ -350,3 +350,37 @@ Attachment/storage: **основная модель хранения, upload cac
 - [ ] Проверить split/merge attachment behavior на реальных RSpec/system runs; shared examples пока только прочитаны.
 - [ ] Получить runtime snapshot storage_provider, import_mode, postmaster filters и scheduler.
 - [ ] Запустить соответствующие specs в локальном окружении.
+
+
+### Дополнение к этапу 4 — follow-up, merge storage semantics и legacy REST
+
+**Дополнительно изучено:**
+
+- app/models/channel/filter/follow_up_check.rb, follow_up_possible_check.rb, follow_up_assignment.rb, follow_up_merged.rb, bounce_follow_up_check.rb.
+- app/models/channel/email_parser.rb — Message-ID generation, pre/post filters, Article/raw mail/attachments transaction path.
+- db/seeds/settings.rb — postmaster_follow_up_search_in и filter registrations.
+- app/models/ticket.rb — Ticket#merge_to, Article reassignment, mentions, links, ExternalSync, history и EventBuffer.
+- app/services/service/ticket/merge.rb и app/graphql/gql/mutations/ticket/merge.rb — service/API boundary.
+- app/controllers/ticket_articles_controller.rb — legacy REST endpoints и policies.
+- app/assets/javascripts/app/models/ticket_article.coffee, app/assets/javascripts/app/controllers/ticket_zoom/article_new.coffee, sidebar_article_attachments.coffee — legacy REST model, upload/delete cache calls и sidebar rendering.
+- app/jobs/upload_cache_cleanup_job.rb и spec/jobs/upload_cache_cleanup_job_spec.rb — cleanup algorithm и существующие примеры (не запускались).
+
+**Новые подтверждённые выводы:**
+
+1. Follow-up resolution не сводится к Message-ID. Сначала используется Ticket number в subject; дополнительные источники управляются postmaster_follow_up_search_in (body, text/html/text/plain attachments, References/In-Reply-To, subject+references). Для Message-ID используется MD5 lookup по Article.message_id_md5.
+2. References lookup имеет особое поведение: для auto-response и ticket_hook_position=none он включается независимо от обычного checkbox; subject_references дополнительно сравнивает нормализованный subject с первой Article найденного Ticket.
+3. FollowUpPossibleCheck учитывает group policy закрытой заявки и может превратить follow-up в новый Ticket. FollowUpMerged перенаправляет ответ с merged Ticket на target; BounceFollowUpCheck пытается восстановить исходный Message-ID из приложенного RFC822.
+4. Если Message-ID отсутствует, EmailParser генерирует стабильный ID из MD5 raw message и sender domain, чтобы одинаковое письмо можно было сопоставить повторно.
+5. Merge не копирует Article и не переносит Store records: source Article rows массово получают target ticket_id, сохраняя Article IDs. Поэтому их обычные и raw mail Store records остаются валидны без физического копирования/перепривязки файлов. Split устроен иначе — копирует content в UploadCache для новой Article.
+6. Merge дополнительно переносит Mentions, Links, ExternalSync, обновляет article_count/history/state, публикует realtime и EventBuffer события. Attachment download допускает merged source Ticket ID, затем авторизует реального владельца Article.
+7. Legacy frontend реально использует REST: App.TicketArticle resource, UploadCache POST/DELETE и Article attachment sidebar. Это подтверждает, что REST нельзя убирать только на основании GraphQL usage в новом desktop frontend.
+8. UploadCache cleanup spec проверяет удаление трёх просроченных Store rows и сохранение cache entry, связанной с Taskbar; тест не запускался. Schedule registration ещё не найден.
+
+**Открытые задачи:**
+
+- [ ] Найти scheduler registration/trigger для UploadCacheCleanupJob; не выводить периодичность из имени job.
+- [ ] Дособрать legacy REST consumers: все вызовы Article CRUD, attachment/raw download, upload cache, clone attachment, CSV import и динамически собранные API URLs.
+- [ ] Проверить мобильный legacy frontend и публичные интеграционные API consumers отдельно.
+- [ ] Проверить Postmaster filter settings на runtime clean install и фактическую последовательность с настройками/адаптерами.
+- [ ] Запустить follow_up_check/follow_up_possible/merged/bounce specs, email_parser specs, ticket merge specs, REST controller/policy specs, UploadCache cleanup specs и frontend split/attachment tests.
+- [ ] Проверить merge edge cases с raw email, duplicate Store::File references, download links, realtime и external sync в runtime tests.
