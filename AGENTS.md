@@ -202,3 +202,14 @@ For fork-specific product scope, architecture and implementation rules, also rea
 - `docs/helpdesk/ARCHITECTURE.md`
 
 The fork-specific instructions supplement this upstream file; they do not replace it.
+
+
+## HelpDesk Fork Audit Progress
+
+The fork's architecture audit log is maintained in `docs/helpdesk/AUDIT_PROGRESS.md`.
+For fork-specific instructions and architecture, also read:
+- `docs/helpdesk/AGENTS.md`
+- `docs/helpdesk/ARCHITECTURE.md`
+- `docs/helpdesk/IMPLEMENTATION_PLAN.md`
+
+These documents supplement this upstream `AGENTS.md`; they do not replace it.
