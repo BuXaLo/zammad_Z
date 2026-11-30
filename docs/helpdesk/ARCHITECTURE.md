@@ -704,3 +704,41 @@ Count equality — только fast skip heuristic: равное количес
 
 **Граница доказанности:** эти выводы относятся к изученным units/factory. Они не доказывают поведение всего importer orchestration, transaction/rollback, или внешнего API. Нужна проверка sequencer failure handling и соответствующих specs.
 
+
+## 13.22. UploadCache lifecycle и importer sequence boundaries
+
+### UploadCache — временный Store owner
+
+Исходник `lib/upload_cache.rb` подтверждает, что UploadCache — wrapper над Store, а не отдельное файловое хранилище:
+
+- Store records создаются с `object: 'UploadCache'` и `o_id: form_id`.
+- `attachments` по умолчанию ограничивает выборку `UserInfo.current_user_id`.
+- `destroy` при наличии current user удаляет только его Store records; в userless context удаляет все записи данного form_id.
+- `remove_item` проверяет, что Store row относится к данному UploadCache object/form_id, а authorization оставлена Pundit policies/controllers.
+- Это важно для фоновых и userless сценариев: контекст пользователя меняет область удаления.
+
+`Taskbar::HasAttachments` связывает временные файлы с form_id в Taskbar state и очищает UploadCache при уничтожении Taskbar. `UploadCacheCleanupJob` удаляет записи старше месяца, кроме form_id, которые ещё присутствуют в Taskbar. Job работает пакетами и вызывает `Store.remove_item`.
+
+### UploadCache transactional path
+
+`Service::UploadCache::Add` требует current user, авторизует исходные attachments при копировании и добавляет набор файлов внутри `ActiveRecord::Base.transaction`. При этом provider storage остаётся внешним ресурсом относительно PostgreSQL transaction: транзакция БД не превращает provider writes в общую ACID-транзакцию. Это следует учитывать при анализе rollback и orphaned provider blobs.
+
+### Importer sequence ordering
+
+Проверенные sequences уточняют границы отказа:
+
+- Freshdesk Conversation: Article mapping/find/update/create/save и MapId идут до `Conversation::Attachments`; inline image processing расположена раньше сохранения Article, с явным комментарием о необходимости удалить старые изображения при update до добавления новых.
+- Kayako Post: mapping/inline images/find/update/create/save/MapId выполняются до `Post::Attachments`.
+- Zendesk Comment Attachment — отдельная nested sequence Request → Add. Request делает retry, Add сохраняет Store и передаёт ошибку в HandleFailure.
+- `Sequencer::Sequence::Base` только предоставляет список ordered units; само наличие sequence base не задаёт глобальную retry/rollback policy. Для этого нужны конкретные runner/orchestrator и ImportJob execution paths.
+
+Следствие: ошибки обычных attachment downloads Freshdesk/Kayako могут происходить уже после сохранения Article. Это отдельный partial-import state, не эквивалентный откату Article. Повторный запуск должен быть проверен на уровне полного import orchestration.
+
+### Test coverage observed (not executed)
+
+- Freshdesk conversation sequence spec проверяет создание и обновление Article, количество/содержимое attachments и inline image behavior.
+- Kayako post sequence spec содержит интеграционный сценарий с remote attachments; полное покрытие failure/retry требует отдельного чтения оставшейся части spec.
+- Zendesk attachment request spec существует.
+- Store and Store::File specs покрывают CRUD/provider behavior, checksum verification/repair и move; наличие этих specs не доказывает fault-injection покрытия каждого промежуточного failure point.
+- UploadCache имеет отдельные request, policy, GraphQL mutation, cleanup job и service specs.
+
