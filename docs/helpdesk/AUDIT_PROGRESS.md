@@ -25,7 +25,7 @@
 | № | Направление | Статус | Результат |
 |---|---|---|---|
 | 1 | Общая архитектура и карта слоёв | Частично | Подтверждены Rails layers, REST routes, GraphQL, legacy и Vue paths; полный runtime call graph не построен |
-| 2 | Жизненный цикл Ticket | Частично | Изучены Ticket model, Ticket create/update services и TicketsController; полный callbacks/jobs/events trace не завершён |
+| 2 | Жизненный цикл Ticket | Частично (углублённый проход) | Подтверждены Ticket/Article model, разные REST и GraphQL write paths, policies, transaction dispatcher, callbacks и baseline spec candidates; полный downstream trace и тестовый прогон не выполнены |
 | 3 | Chat | Частично | Изучены модели Chat/Session/Message, REST routes/controllers, legacy UI entry points и часть specs; Chat → Ticket trace не завершён |
 | 4 | AI | Частично | Найдены модели/services/controllers/policies/routes и Ticket coupling; полный frontend/GraphQL/settings/migrations inventory не завершён |
 | 5 | Keycloak / OIDC | Частично | Изучены auth routes, OmniAuth initializer/strategy, SessionsController concern и Authorization provider; Keycloak realm/claims/roles configuration не проверена |
@@ -98,3 +98,83 @@
 | Дата | Изменение |
 |---|---|
 | 2026-11-30 | Создан первичный журнал архитектурного аудита; выполнен read-only проход по шести направлениям |
+| 2026-11-30 | Углублён Ticket lifecycle: уточнено различие REST/GraphQL write paths, описаны callbacks, policies, transaction dispatch и набор baseline specs |
+
+
+## Этап 2. Углублённый аудит жизненного цикла Ticket — выполнен первичный проход
+
+**Дата:** 2026-11-30  
+**Источник:** `stable`, commit `7cee3241bdea4029fa03d6f7f5addcd0873219ac`.  
+**Область:** чтение исходников и Git tree; функциональный код не менялся.
+
+### Изученные основные файлы
+
+- `app/models/ticket.rb`
+- `app/models/ticket/article.rb`
+- `app/models/concerns/has_transaction_dispatcher.rb`
+- `app/models/concerns/checks_core_workflow.rb`
+- `app/models/transaction.rb`
+- `lib/transaction_dispatcher.rb`
+- `app/models/ticket/sets_last_owner_update_time.rb`
+- `app/models/ticket/triggers_subscriptions.rb`
+- `app/models/ticket/enqueues_user_ticket_counter_job.rb`
+- `app/models/ticket/article/triggers_subscriptions.rb`
+- `app/models/ticket/article/enqueue_communicate_email_job.rb`
+- `app/models/ticket/article/preserve_context_after_transaction.rb`
+- `app/models/ticket/perform_changes.rb`
+- `app/models/ticket/checklists.rb`
+- `app/services/service/ticket/create.rb`
+- `app/services/service/ticket/update.rb`
+- `app/services/service/ticket/update/validator.rb`
+- `app/services/service/ticket/update/validator/base.rb`
+- `app/services/service/ticket/article/create.rb`
+- `app/controllers/tickets_controller.rb`
+- `app/controllers/concerns/creates_ticket_articles.rb`
+- `app/policies/ticket_policy.rb`
+- `app/policies/ticket/article_policy.rb`
+- `app/graphql/gql/mutations/ticket/create.rb`
+- `app/graphql/gql/mutations/ticket/update.rb`
+
+### Подтверждённые выводы
+
+1. Ticket model — центральный узел с множеством concerns, associations, validations и callbacks. Порядок callback modules значим и частично явно документирован комментариями в модели.
+2. Ticket и Article имеют отдельные polymorphic associations с `AI::StoredResult`; удаление Ticket/Article уничтожает связанные stored results через dependent destroy.
+3. REST и GraphQL write paths отличаются: REST `TicketsController` напрямую сохраняет Ticket и использует `CreatesTicketArticles`; GraphQL mutations вызывают `Service::Ticket::Create/Update` и Article service.
+4. Create service выполняет Ticket + Article + tags + links в общем Transaction context; update service запускает validator chain и `with_lock`.
+5. GraphQL update validators динамически собираются из descendants `Service::Ticket::Update::Validator::Base`; исключения validator namespace преобразуются в GraphQL error response.
+6. `Transaction.execute` оборачивает ActiveRecord transaction, вызывает transaction dispatcher и откладывает PushMessages до фактического commit.
+7. `HasTransactionDispatcher` пишет события create/update в EventBuffer через callbacks; dispatcher выполняет sync backends и планирует async `TransactionJob`.
+8. Ticket subscriptions публикуют Ticket/checklist/link updates; Article subscriptions публикуют create/update/destroy. Article callbacks также инициируют коммуникационные jobs.
+9. `TicketPolicy` и `Ticket::ArticlePolicy` — обязательные серверные точки авторизации; клиентские проверки не заменяют их.
+10. В stable обнаружено более 200 Ticket-related spec/example paths по дереву `spec/`; выбраны базовые кандидаты ниже.
+
+### Ключевые тесты для будущего baseline (не запускались)
+
+- `spec/models/ticket_spec.rb`
+- `spec/models/ticket/article_spec.rb`
+- `spec/services/service/ticket/create_spec.rb`
+- `spec/services/service/ticket/update_spec.rb`
+- `spec/services/service/ticket/article/create_spec.rb`
+- `spec/models/ticket/perform_changes_spec.rb`
+- `spec/models/ticket/triggers_subscriptions_spec.rb`
+- `spec/models/ticket/article/enqueue_communicate_email_job_spec.rb`
+- `spec/lib/transaction_dispatcher_spec.rb`
+- `spec/graphql/gql/mutations/ticket/create_spec.rb`
+- `spec/graphql/gql/mutations/ticket/update_spec.rb`
+
+### Уточнение предыдущей записи
+
+Ранее в журнале было упрощённо сказано, что создание/обновление заявки проходит через `Service::Ticket::Create/Update`. Это верно для GraphQL mutations и service layer, но **не для REST `TicketsController`**: его create/update реализованы напрямую в controller и concern. Архитектурная документация теперь фиксирует оба пути отдельно.
+
+### Что осталось
+
+- [ ] Пройти все Ticket concerns и callbacks, включая triggers, escalations, merge/split, search indexing и history.
+- [ ] Проследить конфигурацию Transaction backends и фактические downstream side effects.
+- [ ] Сопоставить REST и GraphQL поведение по permissions, article types, attachments, time accounting, notifications и errors.
+- [ ] Проверить frontend write clients для legacy REST и Vue GraphQL.
+- [ ] Запустить baseline specs в локальном воспроизводимом окружении (сейчас тесты не запускались).
+- [ ] Дополнить карту migrations/settings/jobs и destructive/dependent associations.
+
+### Статус этапа
+
+Ticket lifecycle: **частично исследован; основные write paths, authorization, transaction dispatch и ключевые tests inventory подтверждены.** Не считать аудит Ticket завершённым до закрытия открытых задач выше.
