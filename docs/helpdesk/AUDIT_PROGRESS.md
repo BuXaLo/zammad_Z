@@ -509,3 +509,49 @@ Attachment/storage: **основная модель хранения, upload cac
 - [ ] Запустить релевантные RSpec после получения подходящего локального окружения; пока тесты не запускались.
 
 **Ограничения:** анализ статический по исходникам GitHub. Локальный checkout, ripgrep, runtime DB/provider и выполнение RSpec в этом проходе недоступны/не выполнялись. Функциональный код не менялся.
+
+
+## Этап 8. REST attachment endpoints и importer retry semantics — 2026-11-30
+
+**Объём:** read-only проверка REST routes/controllers, legacy Ticket attachment sidebar и importer attachment units на базе stable commit `7cee3241bdea4029fa03d6f7f5addcd0873219ac`. Функциональный код не менялся; тесты не запускались.
+
+### Прочитанные исходники
+
+- `config/routes/attachments.rb`, `config/routes/upload_cache.rb`.
+- `app/controllers/attachments_controller.rb`, `app/controllers/upload_caches_controller.rb`.
+- `app/controllers/concerns/clones_ticket_article_attachments.rb`.
+- `app/assets/javascripts/app/controllers/ticket_zoom/sidebar_article_attachments.coffee`.
+- `lib/sequencer/unit/import/freshdesk/conversation/attachments.rb`.
+- `lib/sequencer/unit/import/kayako/post/attachments.rb`.
+- `lib/sequencer/unit/import/zendesk/ticket/comment/attachment/request.rb`, `add.rb`, `attachments.rb`.
+- `lib/import/otrs/article/attachment_factory.rb`.
+- Git tree stable commit: 14 845 file entries; 632 Ruby model files, 170 controller files, 1 349 legacy JS/CoffeeScript files, 686 mobile frontend files и 58 importer files под `lib/import/`. Это инвентаризация путей, а не содержимого всех файлов.
+
+### Подтверждённые результаты
+
+1. REST attachments и UploadCache имеют отдельные маршруты и controllers. Upload endpoints сохраняют creator/form ownership и проходят соответствующие authorization callbacks/policies.
+2. Legacy Ticket sidebar использует `App.TicketArticle` и Article attachment data; это подтверждённый legacy UI consumer. Полный список REST consumers не получен.
+3. Clone endpoint concern требует form_id и копирует attached Article files в UploadCache новой формы.
+4. Freshdesk/Kayako используют count-based fast skip. При несовпадении counts прежние non-inline Store attachments удаляются до окончания нового download pass. Freshdesk HTTP failure логируется и пропускается; Kayako unit перехватывает и логирует исключение. Явный retry в этих units не найден.
+5. Zendesk Request делает до пяти HTTP попыток с 10-секундной паузой, затем помечает attachment skipped; Add unit обрабатывает ошибки через HandleFailure.
+6. OTRS factory декодирует Base64 и создаёт Store records; count mismatch ведёт к удалению прежних local attachments перед импортом.
+7. Сравнение только количества не доказывает идентичность файлов. Для Freshdesk/Kayako/OTRS частичный download после предварительного удаления требует отдельного retry/idempotency test.
+8. GitHub code search не вернул matches по `attachments_cleanup!`, `HasAttachments include` и `store_delete`. Search endpoint работает по default branch, а не гарантированно по историческому stable base, поэтому отсутствие результатов не считается доказательством отсутствия usages.
+
+### Статус после этапа
+
+- REST route/controller surface: подтверждена частично.
+- Legacy REST consumers: не завершены; mobile и external API inventory остаются открытыми.
+- Importer retry: локальные поведения изученных units подтверждены; orchestration-wide retry/rollback не проверены.
+- Полный HasAttachments/Store owner inventory: не завершён; нужен локальный ripgrep/CodeGraph checkout именно stable base.
+- Runtime и тесты: не выполнялись.
+
+### Открытые задачи
+
+- [ ] Получить полный локальный search inventory всех `attachments_cleanup!`, `Store.create!`, `Store.add`, `Store.remove_item`, `store_delete`, включая все namespaces и direct callbacks.
+- [ ] Дособрать REST consumers во всех 1 349 legacy JS/CoffeeScript файлах, 686 mobile frontend files и внешних integrations; tree counts не заменяют content search.
+- [ ] Проследить import sequencer orchestration, transaction boundaries, retry policy и resume behavior для Freshdesk/Kayako/Zendesk/OTRS.
+- [ ] Добавить/запустить partial failure tests: удаление старых attachments → частичная загрузка → повторный запуск; count equality при разных файлах; failed download и dry_run.
+- [ ] Запустить REST attachment/upload, importer attachment, Store/provider и Ticket merge specs в воспроизводимом локальном окружении.
+
+**Ограничения:** GitHub code search не дал usable matches; локального checkout/ripgrep, runtime и RSpec в этом проходе нет. Никакие тесты не отмечены пройденными.
