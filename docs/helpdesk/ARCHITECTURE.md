@@ -673,3 +673,34 @@ Spec candidates (найдены по tree, не запускались): spec/mo
 - `Store::File.add` вычисляет SHA-256, переиспользует существующий Store::File по checksum либо сначала пишет данные в выбранный provider, затем создаёт DB metadata row и при включённой проверке перечитывает данные для checksum verification. Между внешней записью provider и созданием DB row нет общей ACID-транзакции; поведение при сбое между этими шагами требует отдельной проверки на orphaned provider objects.
 - `Store::File.move` переносит батчами: пишет в target provider, обновляет provider в DB, затем удаляет source object. Это упорядоченная компенсационная последовательность, а не распределённая транзакция. При сбое метод логирует ошибку, возвращает false после обработки остальных записей; требуется проверить восстановление/повторный запуск на каждом промежуточном failure point.
 - Store specs уже покрывают dedup на одинаковом содержимом, сохранение второй Store row, reference-aware deletion, provider move и checksum repair. Наличие spec не означает, что он запускался в этом аудите.
+
+
+## 13.21. Дополнительный проход: REST upload endpoints и importer retry semantics
+
+### REST upload/download surface
+
+По stable base commit подтверждены следующие маршруты и controller paths:
+
+- `config/routes/attachments.rb` регистрирует REST `attachments` show/destroy/create и `destroy_form/:form_id`.
+- `AttachmentsController#create` записывает multipart file в `UploadCache.new(form_id)`, сохраняя creator, filename и Content-Type.
+- `AttachmentsController#destroy` удаляет конкретный Store row; `destroy_form` очищает cache по form_id.
+- `config/routes/upload_cache.rb` отдельно регистрирует POST/DELETE `upload_caches/:id` и DELETE `upload_caches/:id/items/:store_id`; `UploadCachesController` использует policy-protected UploadCache lifecycle.
+- `ClonesTicketArticleAttachments#article_attachments_clone` требует form_id и клонирует только реально attached attachments из Article в UploadCache новой формы.
+- Legacy CoffeeScript Ticket sidebar `sidebar_article_attachments.coffee` читает Article attachments через `App.TicketArticle` и формирует список вложений из уже загруженных Article. Этот файл подтверждает legacy UI consumer, но не является исчерпывающим inventory всех REST consumers.
+
+REST и GraphQL upload flows существуют параллельно. Наличие Vue/GraphQL не является основанием удалять REST routes: до такого решения требуется локальный поиск всех `App.TicketArticle`, `App.UploadCache`, `/attachments`, `/upload_caches` и динамически собранных API URLs, включая mobile legacy и внешние интеграции.
+
+### Importer attachment retry behavior
+
+Проверенные исходники показывают неодинаковые retry guarantees:
+
+- Freshdesk conversation attachments: download запускается в отдельных threads; неуспешный HTTP response логируется и пропускается без явного retry в этом unit. Перед повторной синхронизацией non-inline local attachments удаляются, если remote/local counts различаются.
+- Kayako post attachments: аналогичный count-based skip и предварительное удаление non-inline local attachments; ошибки download перехватываются и логируются внутри thread. Явного retry в данном unit не видно.
+- Zendesk attachment Request: до пяти HTTP попыток с паузой 10 секунд; после исчерпания попыток attachment переводится в skipped state. Add unit записывает Store row и передаёт исключения в HandleFailure.
+- Zendesk attachments sequence: при несовпадении counts удаляет текущие non-inline attachments и повторно запускает sequence.
+- OTRS AttachmentFactory: Base64 decode и Store create; при несовпадении counts существующие local attachments удаляются, после чего импорт выполняется заново. Retry сетевого запроса в этом factory нет.
+
+Count equality — только fast skip heuristic: равное количество не доказывает совпадение ID, имени, размера или checksum. Удаление прежних non-inline attachments до успешного завершения всех downloads создаёт важный partial-failure scenario для проверки повторного импорта.
+
+**Граница доказанности:** эти выводы относятся к изученным units/factory. Они не доказывают поведение всего importer orchestration, transaction/rollback, или внешнего API. Нужна проверка sequencer failure handling и соответствующих specs.
+
