@@ -101,7 +101,8 @@
 | 2026-11-30 | Создан первичный журнал архитектурного аудита; выполнен read-only проход по шести направлениям |
 | 2026-11-30 | Углублён Ticket lifecycle: REST/GraphQL paths, policies, transaction dispatch и callbacks |
 | 2026-11-30 | Прослежены transaction backends, scheduler/SLA, Article communication jobs, search, merge и Vue GraphQL clients; документация ARCHITECTURE/PLAN обновлена |
-| 2026-11-30 | Углублён Ticket lifecycle: уточнено различие REST/GraphQL write paths, описаны callbacks, policies, transaction dispatch и набор baseline specs |\n| 2026-11-30 | Выполнен статический аудит Ticket attachments / Store / UploadCache; обновлены ARCHITECTURE, AUDIT_PROGRESS и IMPLEMENTATION_PLAN; тесты не запускались |
+| 2026-11-30 | Углублён Ticket lifecycle: уточнено различие REST/GraphQL write paths, описаны callbacks, policies, transaction dispatch и набор baseline specs |
+| 2026-11-30 | Выполнен статический аудит Ticket attachments / Store / UploadCache; обновлены ARCHITECTURE, AUDIT_PROGRESS и IMPLEMENTATION_PLAN; тесты не запускались |
 
 
 ## Этап 2. Углублённый аудит жизненного цикла Ticket — выполнен первичный проход
