@@ -25,7 +25,7 @@
 | № | Направление | Статус | Результат |
 |---|---|---|---|
 | 1 | Общая архитектура и карта слоёв | Частично | Подтверждены Rails layers, REST routes, GraphQL, legacy и Vue paths; полный runtime call graph не построен |
-| 2 | Жизненный цикл Ticket | Частично (углублённый проход) | Подтверждены Ticket/Article model, разные REST и GraphQL write paths, policies, transaction dispatcher, callbacks и baseline spec candidates; полный downstream trace и тестовый прогон не выполнены |
+| 2 | Жизненный цикл Ticket | Частично (углублённый статический аудит) | Прослежены REST/GraphQL write paths, Vue create/update/merge clients, TransactionDispatcher/backends, schedulers, Article channel jobs, subscriptions, search access и merge; остаются runtime snapshot, legacy REST consumers и baseline tests |
 | 3 | Chat | Частично | Изучены модели Chat/Session/Message, REST routes/controllers, legacy UI entry points и часть specs; Chat → Ticket trace не завершён |
 | 4 | AI | Частично | Найдены модели/services/controllers/policies/routes и Ticket coupling; полный frontend/GraphQL/settings/migrations inventory не завершён |
 | 5 | Keycloak / OIDC | Частично | Изучены auth routes, OmniAuth initializer/strategy, SessionsController concern и Authorization provider; Keycloak realm/claims/roles configuration не проверена |
@@ -98,6 +98,8 @@
 | Дата | Изменение |
 |---|---|
 | 2026-11-30 | Создан первичный журнал архитектурного аудита; выполнен read-only проход по шести направлениям |
+| 2026-11-30 | Углублён Ticket lifecycle: REST/GraphQL paths, policies, transaction dispatch и callbacks |
+| 2026-11-30 | Прослежены transaction backends, scheduler/SLA, Article communication jobs, search, merge и Vue GraphQL clients; документация ARCHITECTURE/PLAN обновлена |
 | 2026-11-30 | Углублён Ticket lifecycle: уточнено различие REST/GraphQL write paths, описаны callbacks, policies, transaction dispatch и набор baseline specs |
 
 
