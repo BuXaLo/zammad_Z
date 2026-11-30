@@ -214,3 +214,13 @@ Ticket audit продолжается до закрытия следующих �
 4. **Legacy REST:** сохранить совместимость Article model и UploadCache endpoints до завершения полного inventory Backbone/CoffeeScript, mobile legacy и external API consumers. GraphQL для нового desktop UI не доказывает отсутствие REST dependencies.
 5. **Cleanup job:** найти scheduler trigger для UploadCacheCleanupJob и проверить Taskbar exclusion на runtime. Не менять retention period без подтверждения продуктовых требований.
 6. **Verification:** добавить отдельные тестовые сценарии follow-up threading, merged source downloads, Article/store references after merge, raw email attachments, legacy upload/delete and cleanup. Не отмечать эти проверки завершёнными до фактического запуска.
+
+
+## 14. Результат сверки документации и уточнение аудита scheduler
+
+- Перед дальнейшей работой использовать существующие `docs/helpdesk/AGENTS.md`, `ARCHITECTURE.md`, `AUDIT_PROGRESS.md` и `IMPLEMENTATION_PLAN.md`; новые дублирующие audit/architecture файлы не создавать.
+- Корневой `AGENTS.md` — upstream symlink на `.dev/ai-agent-instructions.md`; сохранять symlink и применять ссылки на релевантные `.dev/agent_docs/*.md`.
+- Текущий scope по `docs/helpdesk/AGENTS.md` остаётся документационным. Функциональные изменения не выполнять без отдельного согласования.
+- UploadCache cleanup зарегистрирован в `db/seeds/schedulers.rb` как `UploadCacheCleanupJob.perform_now`, период — один месяц, active true, priority 2. Считать это seed default, не runtime state.
+- Перед принятием решения об отключении cleanup получить runtime scheduler snapshot и запустить соответствующий job spec; проверить Taskbar form retention.
+- Учитывать границы fallow: он покрывает Vue/TypeScript frontend, но не Ruby/CoffeeScript и не заменяет аудит REST consumers.
