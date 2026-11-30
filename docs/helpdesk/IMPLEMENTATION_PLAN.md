@@ -158,3 +158,21 @@ Snipe-IT рассматривается как будущая интеграци
 Фактические результаты и открытые задачи фиксируются в `docs/helpdesk/AUDIT_PROGRESS.md`. Текущая инвентаризация Ticket частичная: она подтверждает критические write paths и зависимости, но не является разрешением на удаление или изменение Ticket internals.
 
 Перед началом каждой задачи coding agent обязан читать `/AGENTS.md` (symlink на `.dev/ai-agent-instructions.md`), затем релевантные документы `.dev/agent_docs/`, после этого `docs/helpdesk/AGENTS.md` и сверяться с `docs/helpdesk/AUDIT_PROGRESS.md`.
+
+
+## 10. Дополнение по Ticket audit: side effects и frontend API
+
+Углублённый статический проход подтвердил:
+- TransactionDispatcher и sync/async backend architecture;
+- scheduler-driven pending/escalation/auto-unassign;
+- отдельные Article channel communication jobs;
+- search permission constraints;
+- merge workflow и desktop Vue GraphQL create/update clients.
+
+Перед любым отключением Ticket-adjacent компонентов остаются обязательными:
+1. runtime snapshot Settings/Scheduler из чистой установки;
+2. инвентаризация legacy REST consumers и внешних интеграций;
+3. аудит split/import/postmaster/attachments;
+4. baseline backend и frontend tests.
+
+До выполнения этих пунктов нельзя считать Ticket audit закрытым или утверждать, что какой-либо backend/job безопасно удалить. Текущие подтверждённые результаты и точные пути исходников ведутся в `docs/helpdesk/ARCHITECTURE.md` и `docs/helpdesk/AUDIT_PROGRESS.md`.
