@@ -451,7 +451,7 @@ Email concern пропускает import mode, postmaster-created articles, cus
 
 `Ticket::Search` использует `CanSearch` и `TicketPolicy::ReadScope`. Для customer search явно ограничены поля Ticket и Article; внутренние articles исключаются, а условия по скрытым атрибутам могут переводить запрос в agent-group access scope. Для agents учитываются доступные группы.
 
-`Ticket::SearchIndex` собирает поля Ticket, tags, mentions, checklist, Article и attachments. Статьи индексируются с лимитом выборки до 1000, а payload ограничивается `SearchIndexBackend.payload_too_big?`. В `Ticket::Search` предусмотрен SQL fallback/join путь, поэтому search нельзя сводить к наличию Elasticsearch בלבד.
+`Ticket::SearchIndex` собирает поля Ticket, tags, mentions, checklist, Article и attachments. Статьи индексируются с лимитом выборки до 1000, а payload ограничивается `SearchIndexBackend.payload_too_big?`. В `Ticket::Search` предусмотрен SQL fallback/join путь, поэтому search нельзя сводить к наличию Elasticsearch.
 
 ### 10.8. Frontend Vue write clients: подтверждённый путь
 
