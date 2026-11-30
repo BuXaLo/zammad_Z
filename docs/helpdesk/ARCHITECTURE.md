@@ -616,3 +616,16 @@ Spec candidates (найдены по tree, не запускались): spec/mo
 - `TicketArticlesController` предоставляет Article index/show/by-ticket/create/update/destroy, clone attachments, attachment download, raw RFC822 download, CSV import, retry security processing и retry WhatsApp media download. Не все перечисленные endpoints относятся к базовому пользовательскому Ticket workflow.
 - `AttachmentsController` и `UploadCachesController` обслуживают общий upload/download flow. Наличие REST paths в legacy code подтверждено; полный поиск сторонних integrations и всех dynamic URL builders пока не закрыт.
 - GitHub code search не дал надёжных результатов по этой ветке (индекс ищет default branch); inventory собран по Git tree и чтению конкретных файлов stable-foundation. Не считать его исчерпывающим.
+
+
+### 13.15. Repository documentation, agent workflow и UploadCache scheduler
+
+- Корневой `AGENTS.md` является symlink на `.dev/ai-agent-instructions.md`. Это основной upstream guide; его нельзя заменять инструкциями форка. В нём перечислены релевантные `.dev/agent_docs/*.md`, включая `code_analysis.md`, `testing.md`, `graphql_patterns.md`, `frontend_patterns.md`, `database_migrations.md` и другие документы по областям.
+- `docs/helpdesk/AGENTS.md` дополняет корневые правила и прямо задаёт ограничение текущего этапа: разрешены только документационные изменения; функциональный код, настройки, зависимости и миграции не менять до отдельного согласования.
+- Уже существующие документы форка: `docs/helpdesk/ARCHITECTURE.md`, `AUDIT_PROGRESS.md`, `IMPLEMENTATION_PLAN.md` и `AGENTS.md`. Отдельных других audit/architecture markdown документов в дереве `docs/`, `doc/` и `.dev/` по именам не обнаружено. Следовательно, продолжать нужно в этих документах, а не создавать параллельный аудит.
+- В репозитории отсутствует `.codegraph/`; по правилам root AGENTS CodeGraph использовать не нужно и не следует инициализировать без запроса пользователя.
+- `db/seeds/schedulers.rb` содержит регистрацию `UploadCacheCleanupJob.perform_now`: имя «Delete old upload cache entries.», период `1.month`, priority 2, active true. Это штатное seed-значение, не runtime snapshot конкретной установки. Scheduler исполняет зарегистрированные методы через свой механизм; фактическое состояние и last_run требуют runtime проверки.
+- В том же scheduler seed отдельно зарегистрированы Ticket pending (15 min), escalations (5 min), auto-unassign (10 min), channel fetch (30 sec) и import jobs (1 hour). Эти значения подтверждают seed defaults, а не активные runtime settings.
+- `UploadCacheCleanupJob` получает form IDs из `Taskbar.with_form_id.filter_map(&:persisted_form_id)`, находит Store::Object UploadCache, удаляет Store rows старше месяца пакетами, исключая сохранённые Taskbar form IDs. Если Store object отсутствует, job завершает работу без удаления.
+- `spec/jobs/upload_cache_cleanup_job_spec.rb` покрывает отсутствие UploadCache object и сценарий трёх удаляемых Store rows при сохранении Taskbar cache entry. Спецификация прочитана, но не запускалась.
+- В корневом AGENTS указано, что fallow автоматически запускается Stop hook после изменений frontend/package.json, перед commit/push и advisory в MR pipeline. Fallow анализирует только Vue/TypeScript `app/frontend`, не Ruby и не CoffeeScript; он не заменяет REST consumer inventory и ручной аудит legacy stack.
