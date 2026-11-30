@@ -189,3 +189,18 @@ Ticket audit продолжается до закрытия следующих �
 5. **Проверки:** выполнить backend, GraphQL, REST и frontend/system specs на воспроизводимой установке. Статический список spec paths не считается успешным прогоном.
 
 Следующий подэтап — завершение split/import/postmaster и legacy REST consumers. До этого не переходить к физическому отключению Ticket-adjacent компонентов.
+
+
+## 12. Уточнение плана: Split, Postmaster, Import и REST consumers
+
+Перед завершением Ticket audit отдельно закрыть следующие потоки:
+
+1. **Split:** рассматривать текущую реализацию как подготовку нового Ticket create form из Article, с авторизацией Global ID, копированием attachments через UploadCache и link_ticket_id. Не проектировать собственный split endpoint, пока не доказана необходимость.
+2. **Incoming email:** сохранить последовательность Postmaster prefilters → Transaction (Ticket/Article/raw RFC822/attachments) → postfilters. Не отключать filters и не менять transaction boundary без тестов error-before-commit/error-after-commit.
+3. **Attachment reference filter:** отличать удаление локальных img URL из HTML от удаления реальных MIME attachments. Проверить runtime registration и миграционное поведение настройки.
+4. **Import mode:** считать global import_mode режимом системного импорта с отдельными правами и последствиями для Article update и preview generation. Разделять CSV Article import и сторонние migration connectors.
+5. **UploadCache cleanup:** проверить schedule и Taskbar exclusions; не удалять cleanup job, пока не подтверждены жизненный цикл форм и временных файлов.
+6. **REST compatibility:** составить полный inventory legacy frontend и внешних потребителей Article/attachment/upload endpoints до любых API removals.
+7. **Verification:** запускать split shared examples, email parser/filter specs, import specs, UploadCache cleanup specs, REST request/policy specs и frontend tests. До выполнения не отмечать аудит завершённым.
+
+Функциональный код по-прежнему не меняется на этапе аудита.
