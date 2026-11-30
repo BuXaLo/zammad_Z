@@ -259,3 +259,15 @@ Ticket audit продолжается до закрытия следующих �
 6. Count equality не использовать как гарантию целостности файлов; если потребуется менять fast skip, сначала определить стоимость сравнения remote metadata/checksum и совместимость importer.
 7. Полный owner/consumer inventory выполнять локальным search по checkout на точном stable base; GitHub search по default branch и tree path listing не подтверждают отсутствие дополнительных usages.
 8. Не менять функциональный код в рамках архитектурного аудита. После получения локального окружения сначала добавить/выполнить targeted regression tests, затем отдельно согласовать любые исправления.
+
+
+## 18. Дополнительные требования после UploadCache/importer sequence audit
+
+1. При любых изменениях UploadCache сохранять user-scoped поведение `attachments` и `destroy`, а также userless cleanup semantics.
+2. Не обходить Pundit authorization в REST/GraphQL/controller/service paths; `remove_item` проверяет принадлежность Store row к form_id, но не заменяет authorization.
+3. Сохранять Taskbar form_id lifecycle и месячную cleanup policy с исключением активных Taskbar form IDs.
+4. Для `Service::UploadCache::Add` отдельно тестировать rollback после Store/provider writes: PostgreSQL transaction не гарантирует транзакционность внешнего provider.
+5. Для Freshdesk/Kayako проверять восстановление после ошибки attachment unit, который выполняется после сохранения Article.
+6. Для Zendesk отдельно проверять retry exhaustion, skipped action, HandleFailure и повторное выполнение nested Request → Add.
+7. Не вводить общую retry policy, не изучив runner и ImportJob orchestration: sequence base только задаёт порядок units.
+8. До локального полного inventory не удалять legacy REST endpoints, UploadCache code paths, importer units или HasAttachments concern.
