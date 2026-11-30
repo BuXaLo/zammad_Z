@@ -224,3 +224,16 @@ Ticket audit продолжается до закрытия следующих �
 - UploadCache cleanup зарегистрирован в `db/seeds/schedulers.rb` как `UploadCacheCleanupJob.perform_now`, период — один месяц, active true, priority 2. Считать это seed default, не runtime state.
 - Перед принятием решения об отключении cleanup получить runtime scheduler snapshot и запустить соответствующий job spec; проверить Taskbar form retention.
 - Учитывать границы fallow: он покрывает Vue/TypeScript frontend, но не Ruby/CoffeeScript и не заменяет аудит REST consumers.
+
+
+## 15. Уточнение плана: Store и importer attachments
+
+1. Не отключать Store/HasAttachments как единый механизм: он является общим инфраструктурным слоем ApplicationModel и обслуживает Ticket, Knowledge Base, Taskbar drafts и другие возможные модели.
+2. Сохранить Store::File SHA-256 dedup и reference-aware deletion. Любые изменения удаления должны учитывать, что несколько Store rows могут ссылаться на один бинарный файл.
+3. Сохранить DB/FS/S3 provider abstraction, streaming download, checksum verification и file migration. Выбор storage_provider и S3 config нужно проверять в runtime, не по одному seed.
+4. Сохранить KB rich-text CID pipeline, Answer/Content cleanup callbacks и clone_to_form, если Knowledge Base остаётся включённой.
+5. Сохранить Taskbar form_id uploads и cleanup exclusion; это часть сохранения черновиков Ticket/Article.
+6. Не открывать AI attachment API по произвольному Store ID. Повторить authorization цепочку через доступные Ticket messages и отображаемые attachments.
+7. При оценке importer removal учитывать не только экраны Guided Setup, но и backend services, Sequencer units, legacy import routes и attachment download/inline processing. Повторный импорт и частичные ошибки требуют отдельной проверки.
+8. Перед изменениями завершить inventory моделей HasAttachments и Store consumers; проверить merged source purge и Store reference integrity.
+9. Верификация должна включать Store/Store::File/provider specs, KB attachment requests, Taskbar cleanup, AI ReadAttachment, importer attachments/inline images и Ticket Merge. До фактического запуска тесты остаются открытыми.
