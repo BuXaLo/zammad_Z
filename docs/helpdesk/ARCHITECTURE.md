@@ -261,3 +261,105 @@ AI не является полностью изолированным ката�
 | OIDC | Штатный database-backed OmniAuth provider | Сохранить; проверить Keycloak configuration |
 | Vue/legacy UI | Два действующих frontend слоя | Не удалять по принципу «старый/новый» без трассировки |
 | Тесты | Есть покрытие отдельных сценариев, но базовый прогон не выполнен | Зафиксировать baseline до изменений |
+
+
+## 9. Углублённый аудит Ticket — жизненный цикл заявки
+
+**Источник:** stable 7.3.0, commit `7cee3241bdea4029fa03d6f7f5addcd0873219ac`. Ниже описаны подтверждённые точки реализации; это ещё не полный runtime call graph.
+
+### 9.1. Модель и критические связи
+
+Файл `app/models/ticket.rb` — центральная ActiveRecord-модель. В ней подключены, среди прочего:
+- activity stream и history: `HasActivityStreamLog`, `HasHistory`;
+- tags, search indexing, online notifications, links;
+- taskbars, recent views/closes, object manager attributes;
+- Ticket-specific concerns: escalation, assets, search, merge history, perform changes, checklists;
+- `ChecksCoreWorkflow` и `HasTransactionDispatcher`.
+
+Основные associations:
+- `group`, `organization`;
+- `state`, `priority`, `owner`, `customer`, `created_by`, `updated_by`;
+- `articles` (dependent destroy), `ticket_time_accounting`, `mentions`, `shared_draft`;
+- polymorphic `ai_stored_results` через `related_object` (dependent destroy).
+
+`Ticket::Article` — отдельная доменная модель комментария/сообщения. Она связана с Ticket, типом, отправителем, origin user, time accounting и attachments/assets. На Article также есть polymorphic `ai_stored_results`.
+
+### 9.2. Callback и validation порядок
+
+В `Ticket` явно зафиксирован порядок:
+1. `after_initialize` задаёт defaults для новой записи.
+2. `before_create`: генерация номера, defaults, title, state и priority.
+3. `before_update`: defaults, title, сброс pending time, проверка активного owner.
+4. `Ticket::SetsLastOwnerUpdateTime` загружается после внутренних callbacks Ticket.
+5. `ChecksCoreWorkflow` запускает workflow validation на create/update.
+6. `HasTransactionDispatcher` подключается после workflow checks; комментарий модели прямо указывает, что dispatcher должен выполняться после workflow.
+
+У Ticket есть обязательная validation `group_id`. `ChecksCoreWorkflow` проверяет ограниченные и обязательные значения только когда задан `screen` и установлен current user. Ticket объявляет workflow screens `create_middle`, `edit`, `overview_bulk`.
+
+У Article есть проверки языка, mentions, email recipients, subject/body/message id, обязательные ticket/type/sender и `Validations::TicketArticleValidator`. После commit Article обновляет Ticket через `ticket_touch`; при destroy удаляет Store-данные, очищает CTI caller IDs и пересчитывает time accounting.
+
+### 9.3. Два пути записи: REST и GraphQL
+
+Важно: REST и GraphQL в stable используют не один и тот же верхнеуровневый путь.
+
+**REST / legacy API**
+- `TicketsController#create` открывает `Transaction.execute`, нормализует параметры, обрабатывает customer, задаёт screen `create_middle`, создаёт `Ticket.new`, вызывает `authorize!`, затем `save!`.
+- После сохранения controller отдельно обрабатывает tags, mentions, article и links.
+- REST update получает Ticket, проверяет `follow_up?`, чистит/ограничивает поля по permission, открывает transaction и `ticket.with_lock`, затем выполняет `update!` либо macro `perform_changes`; Article создаётся через concern `CreatesTicketArticles`.
+- Следовательно, нельзя утверждать, что REST controller всегда делегирует Ticket create/update в `Service::Ticket::Create/Update`: в изученном stable коде этот controller реализует свой путь напрямую.
+
+**GraphQL / Vue API**
+- `Gql::Mutations::Ticket::Create` делегирует в `Service::Ticket::Create`.
+- `Gql::Mutations::Ticket::Update` делегирует в `Service::Ticket::Update`.
+- Create service оборачивает операцию в `Transaction.execute`, обрабатывает shared draft, core workflow, customer, сохраняет Ticket, затем создаёт Article через `Service::Ticket::Article::Create`, tags и links.
+- Update service оборачивает операцию в `Transaction.execute`, выполняет validator chain, блокирует Ticket через `with_lock`, обновляет атрибуты и при необходимости создаёт Article через Article service.
+- Article service преобразует type/sender/recipients, обрабатывает вложения и time accounting; сохранение Article и time accounting выполняется в одной ActiveRecord transaction.
+
+Это различие обязательно учитывать при разработке нового интерфейса и выборе API. Поведение двух путей нельзя считать полностью идентичным без сравнительного анализа.
+
+### 9.4. Авторизация
+
+- REST controller вызывает `authorize!` на Ticket и связанных сущностях.
+- GraphQL mutation объявляет permission `ticket.agent` / `ticket.customer`; загрузка Ticket для update использует policy method `follow_up?`.
+- `TicketPolicy` реализует show/create/update/destroy и access checks для agent/customer, group access и shared organization.
+- `Ticket::ArticlePolicy` делегирует часть решений в `TicketPolicy` и отдельно проверяет доступ к Article.
+- Не переносить frontend permission checks в качестве единственной защиты: серверные policy/authorization обязательны.
+
+### 9.5. Transaction, event dispatch и realtime side effects
+
+- `Transaction.execute` открывает ActiveRecord transaction, инициализирует PushMessages, восстанавливает request/user/interface/audit context и в конце вызывает `TransactionDispatcher.commit`.
+- `HasTransactionDispatcher` регистрирует `after_create` / `after_update` callbacks на модели.
+- `TransactionDispatcher` собирает изменения в EventBuffer, исключает атрибуты из `transaction_ignore_changes_attributes`, выполняет настроенные synchronous backends и планирует `TransactionJob` для async backends через after_commit.
+- PushMessages доставляются после реального commit; при rollback delivery не происходит.
+- Ticket имеет after-commit subscriptions для Ticket updates, checklist и links.
+- Article имеет after-commit subscriptions для create/update/destroy и enqueue callbacks для email, Facebook, SMS, Telegram и WhatsApp communication.
+- Ticket также ставит job обновления user ticket counter; точные downstream transaction backends и их настройки требуют отдельной инвентаризации.
+
+### 9.6. Macros и perform changes
+
+`Ticket::PerformChanges` подключает общий `CanPerformChanges` и регистрирует actions: attribute updates, notifications (email/SMS/webhook), article note, AI agent, checklist template и другие. При изменениях с macro объект может быть сохранён внутри блока perform_changes, а дополнительные действия исполняются в рамках этого механизма. Не заменять macros прямым массовым update полей.
+
+### 9.7. Контрольные тесты, найденные в дереве stable
+
+Найдены следующие важные spec files (наличие не означает успешный запуск):
+- `spec/models/ticket_spec.rb`, `spec/models/ticket/article_spec.rb`;
+- `spec/services/service/ticket/create_spec.rb`;
+- `spec/services/service/ticket/update_spec.rb`;
+- `spec/services/service/ticket/article/create_spec.rb`;
+- `spec/models/ticket/perform_changes_spec.rb`;
+- `spec/models/ticket/triggers_subscriptions_spec.rb`;
+- `spec/models/ticket/article/enqueue_communicate_email_job_spec.rb`;
+- `spec/lib/transaction_dispatcher_spec.rb`;
+- `spec/graphql/gql/mutations/ticket/create_spec.rb`;
+- `spec/graphql/gql/mutations/ticket/update_spec.rb`.
+
+В дереве найдено более 200 Ticket-related spec/example paths в GraphQL, models, services и requests. Это оценка количества путей по Git tree, не количество выполненных тестов и не показатель покрытия.
+
+### 9.8. Вывод для форка
+
+1. Сохранять Ticket, Article, services, policies, workflow, transaction dispatcher, events/jobs и subscription механизмы.
+2. Для нового Vue интерфейса предпочтителен штатный GraphQL contract с service-backed mutations, если он покрывает нужный сценарий; не создавать параллельный write API без необходимости.
+3. Если нужен REST, сохранять существующий контракт и проверять отличия его поведения от GraphQL пути.
+4. Не удалять legacy controller/article concern, пока legacy UI или интеграции используют REST.
+5. До изменений собрать baseline выбранных Ticket specs и проверить сценарии создания/обновления через оба API.
+6. Полный аудит callbacks, transaction backends, mail delivery, triggers, scheduler, import mode, merge/split, attachments и frontend write clients остаётся открытым.
