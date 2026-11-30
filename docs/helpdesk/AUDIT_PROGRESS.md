@@ -178,3 +178,89 @@
 ### Статус этапа
 
 Ticket lifecycle: **частично исследован; основные write paths, authorization, transaction dispatch и ключевые tests inventory подтверждены.** Не считать аудит Ticket завершённым до закрытия открытых задач выше.
+
+
+## Этап 3. Transaction side effects, search/merge и Vue write clients — статический проход выполнен
+
+**Дата:** 2026-11-30  
+**Источник:** `stable`, commit `7cee3241bdea4029fa03d6f7f5addcd0873219ac`.  
+**Изменения:** только документация; функциональный код, настройки и миграции не менялись.
+
+### Изученные исходники
+
+- `lib/transaction_dispatcher.rb`
+- `app/models/transaction.rb`
+- `app/models/transaction/trigger.rb`
+- `app/models/transaction/time_based_trigger.rb`
+- `app/models/transaction/notification.rb`
+- `app/models/transaction/signature_detection.rb`
+- `app/models/transaction/clearbit_enrichment.rb`
+- `app/models/transaction/cti_caller_id_detection.rb`
+- `app/jobs/transaction_job.rb`
+- `app/models/concerns/has_transaction_dispatcher.rb`
+- `app/models/ticket/triggers_subscriptions.rb`
+- `app/models/ticket/article/triggers_subscriptions.rb`
+- `app/models/ticket/article/enqueue_communicate_email_job.rb`
+- `app/models/ticket/article/enqueue_communicate_facebook_job.rb`
+- `app/models/ticket/article/enqueue_communicate_sms_job.rb`
+- `app/models/ticket/article/enqueue_communicate_telegram_job.rb`
+- `app/models/ticket/article/enqueue_communicate_whatsapp_job.rb`
+- `app/jobs/ticket_article_communicate_email_job.rb`
+- `app/models/ticket/search.rb`
+- `app/models/ticket/search_index.rb`
+- `app/models/ticket/escalation.rb`
+- `app/models/ticket/merge_history.rb`
+- `app/services/service/ticket/merge.rb`
+- `app/models/ticket.rb` (pending, escalation, auto-unassign, merge, trigger execution)
+- `db/seeds/settings.rb`
+- `db/seeds/schedulers.rb`
+- `db/seeds/triggers.rb`
+- `app/frontend/shared/entities/ticket/composables/useTicketCreate.ts`
+- `app/frontend/shared/entities/ticket/composables/useTicketEdit.ts`
+- `app/frontend/shared/entities/ticket/graphql/mutations/create.api.ts`
+- `app/frontend/shared/entities/ticket/graphql/mutations/update.api.ts`
+- `app/frontend/shared/entities/ticket/graphql/mutations/merge.api.ts`
+- `app/frontend/apps/desktop/pages/ticket/components/TicketCreate/TicketCreateContent.vue`
+- `app/graphql/gql/mutations/ticket/create.rb`
+- `app/graphql/gql/mutations/ticket/update.rb`
+- `app/graphql/gql/mutations/ticket/merge.rb`
+- `app/frontend/apps/desktop/pages/ticket/graphql/queries/ticketHistory.graphql`
+
+### Новые подтверждённые выводы
+
+1. TransactionDispatcher получает backend classes из Settings areas Sync/Async. Sync backends выполняются при dispatch; async backends планируются через `TransactionJob` в after_commit.
+2. В `db/seeds/settings.rb` найдены шесть исходных backend registrations: Trigger, Notification, SignatureDetection, ClearbitEnrichment, CtiCallerIdDetection, TimeBasedTrigger. Это seed defaults, не фактический runtime snapshot.
+3. PushMessages доставляются через after_commit, чтобы не допустить refetch до фиксации транзакции.
+4. Ticket Trigger проверяет условия и вызывает `perform_changes`; есть защита от циклов и рекурсивных повторов.
+5. Time-based triggers обслуживают reminder/escalation/escalation_warning. Schedulers по seed: pending 15 мин, escalation 5 мин, auto-unassign 10 мин.
+6. Article после commit ставит отдельные communication jobs для email, Facebook, SMS, Telegram и WhatsApp. Email job имеет delivery status/retry flow; после превышения retry threshold создаёт системную заметку и меняет state.
+7. Merge переносит Article, mentions, links, ExternalSync references, историю и realtime updates; это отдельный доменный workflow, не массовый update foreign key.
+8. Ticket search включает permission-aware условия для agent/customer, фильтрацию internal Article и search-index/SQL paths. Search index включает Ticket/Article/tags/mentions/checklist/attachments с payload cap.
+9. Desktop Vue create и update используют GraphQL mutation clients через shared composables, а backend mutations делегируют в Service::Ticket::Create/Update.
+10. REST `TicketsController` остаётся отдельным legacy/external path. Потребители REST и legacy frontend ещё не инвентаризированы.
+
+### Дополненные spec inventory (не запускались)
+
+- `spec/lib/transaction_dispatcher_spec.rb`
+- `spec/models/concerns/has_transaction_dispatcher_spec.rb`
+- `spec/models/ticket/triggers_subscriptions_spec.rb`
+- `spec/models/ticket/article/enqueue_communicate_email_job_spec.rb`
+- `spec/models/ticket/escalation_examples.rb`
+- `spec/models/ticket/search_spec.rb`
+- `spec/graphql/gql/mutations/ticket/merge_spec.rb`
+
+В этих spec статически просмотрены сценарии: backend class resolution, isolation UserInfo, subscriptions, email enqueue/no-op conditions, SLA calculations, search access and merge permission/domain rules. Выполнение не производилось.
+
+### Обновлённые открытые задачи
+
+- [ ] Получить runtime snapshot Settings и Scheduler из чистой установки stable.
+- [ ] Проверить все transaction backend classes, adapter registration, retry policy и очереди.
+- [ ] Инвентаризировать REST consumers, legacy frontend и внешние интеграции.
+- [ ] Завершить split ticket и import mode.
+- [ ] Проверить mail/postmaster follow-up и полный attachment/storage lifecycle.
+- [ ] Сопоставить REST/GraphQL errors, permissions, attachment upload, time accounting и notification behavior.
+- [ ] Запустить baseline backend RSpec и frontend unit/system tests в воспроизводимой среде.
+
+### Статус
+
+Ticket lifecycle: **основные доменные и side-effect цепочки изучены статически; аудит остаётся частичным до runtime snapshot, legacy REST consumer map и выполнения baseline tests.**
