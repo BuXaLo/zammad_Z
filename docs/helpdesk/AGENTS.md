@@ -1,6 +1,6 @@
 # Инструкции coding agents для форка IT HelpDesk
 
-Этот документ дополняет корневой `/AGENTS.md` Zammad. Корневой файл содержит upstream-инструкции и не должен заменяться. При работе над форком сначала читать корневой `/AGENTS.md` и релевантные `.dev/agent_docs/*.md`, затем этот файл. Журнал фактического прогресса и незавершённых задач ведётся в `docs/helpdesk/AUDIT_PROGRESS.md`.
+Этот документ дополняет корневой `/AGENTS.md` Zammad. В репозитории `/AGENTS.md` — symlink на `.dev/ai-agent-instructions.md`; читать его как основной upstream guide, не заменять и не удалять symlink. При работе над форком сначала читать `/AGENTS.md` (его target `.dev/ai-agent-instructions.md`) и релевантные `.dev/agent_docs/*.md`, затем этот файл. Журнал фактического прогресса и незавершённых задач ведётся в `docs/helpdesk/AUDIT_PROGRESS.md`.
 
 ## 1. Контекст проекта
 
@@ -106,7 +106,7 @@
 - `docs/helpdesk/IMPLEMENTATION_PLAN.md` — продуктовый план и этапы;
 - `docs/helpdesk/AUDIT_PROGRESS.md` — журнал выполненного аудита, статусов, выводов и открытых задач;
 - `docs/helpdesk/ARCHITECTURE.md` — карта архитектурных узлов и областей аудита;
-- корневой `AGENTS.md` — общие инструкции upstream Zammad.
+- корневой `/AGENTS.md` — symlink на `.dev/ai-agent-instructions.md`, общие инструкции upstream Zammad; symlink сохранять, upstream-файл не переписывать без отдельной необходимости.
 
 ## 11. Ограничения текущего этапа
 
