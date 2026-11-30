@@ -495,3 +495,65 @@ Create composable преобразует form values, object manager attributes,
 - Не проверены все REST consumers и legacy frontend write flows.
 - Не исследованы полностью split ticket, import mode, mail/postmaster follow-up и attachment storage lifecycle.
 - Baseline RSpec/GraphQL/frontend tests не запускались.
+
+
+## 13. Ticket attachments и файловое хранилище — статический аудит
+
+**Источник:** stable 7.3.0, рабочая ветка helpdesk/stable-foundation. Проверены backend, REST, GraphQL, policies и связанные frontend/test paths по Git tree. Runtime-поведение и тесты не запускались.
+
+### 13.1. Модель хранения
+
+- Store — запись прикреплённого файла и связь с владельцем через store_object_id + o_id. Имя класса владельца хранится в Store::Object; для Ticket Article используются отдельные object names Ticket::Article и Ticket::Article::Mail (raw email).
+- Store::File — отдельная сущность физического содержимого. Файл адресуется SHA-256 checksum; одинаковое содержимое дедуплицируется на уровне Store::File и может иметь несколько Store metadata records.
+- Store::File.add выбирает backend по Setting.get('storage_provider') (DB по умолчанию в коде), записывает и при включённой проверке перечитывает данные для проверки checksum.
+- Подтверждены три provider реализации: DB (PostgreSQL), File (локальная файловая система storage/fs, права 0600) и S3.
+- Удаление Store metadata удаляет физическое содержимое только когда не осталось других Store records, ссылающихся на тот же Store::File.
+- Store::File.move/verify и задачи zammad:store:move_files / zammad:store:verify_files относятся к обслуживанию/миграции хранилища и не должны теряться при чистке.
+
+### 13.2. Жизненный цикл Article attachments
+
+- ApplicationModel::HasAttachments буферизует attachments= до after_save, после чего создаёт Store records с владельцем, filename, preferences и binary data.
+- Ticket::Article удаляет две группы Store records в callback store_delete: обычные Ticket::Article и raw mail Ticket::Article::Mail.
+- Удаление Article затрагивает вложения и raw email. Удалять только Article rows или менять callback без анализа storage references опасно.
+- Ticket::Article.insert_urls сопоставляет cid: ссылки HTML-тела с Content-ID в preferences, переписывает ссылки на REST download endpoint и отделяет inline attachments от обычных. REST attributes сохраняют inline_attachments отдельным ключом для совместимости клиентов.
+- Вложения участвуют в search indexing через HasAttachments#attachments_for_search_index_attribute_lookup с ограничениями размера/расширений/общего payload.
+
+### 13.3. Временная загрузка и перенос в Article
+
+- UploadCache (lib/upload_cache.rb) — wrapper над Store с владельцем UploadCache и form id. По умолчанию список и удаление scoped по UserInfo.current_user_id; userless context может удалять весь cache для form id.
+- Service::UploadCache::Add проверяет Pundit-доступ к копируемому attachment, а затем добавляет content в cache в ActiveRecord transaction.
+- GraphQL mutation Form::UploadCache::Add принимает files как binary content или attachment id и делегирует service; есть отдельная remove mutation. REST endpoints остаются в AttachmentsController и UploadCachesController.
+- CanCloneAttachments#attach_upload_cache переносит non-inline cache files в Article; ClonesTicketArticleAttachments копирует выбранные вложения в новый form cache.
+- В split flow AppliesSplitTicketArticle#apply_attachments клонирует attachments исходной Article в upload cache, отдельно переносит inline refs в тело через HasRichText.insert_urls.
+- При переносе копируется binary content в новый Store entry; это не простое перемещение ссылки. Inline attachments и Content-ID обрабатываются отдельно, новый Article может назначать собственный Content-ID.
+
+### 13.4. Авторизация и скачивание
+
+- StorePolicy определяет policy владельца Store object; для UploadCache используется UploadCachePolicy. Неизвестный/отсутствующий owner приводит к отказу по умолчанию.
+- UploadCachePolicy проверяет, что cache не содержит чужих attachments; endpoint-level authorization реализована также в controller policies.
+- REST Article attachment endpoint проверяет доступ к Ticket, принадлежность Article указанному Ticket (с учётом merged ticket), доступ к Article и то, что Store id действительно присутствует в attachments Article.
+- Download path использует HasDownload::DownloadFile, HasDownload и потоковый StoreFileBody. Он проверяет наличие bytesize, выбирает preview/inline rendition, задаёт Content-Disposition, CSP default-src none и X-Content-Type-Options: nosniff; streaming снижает необходимость буферизовать файл целиком.
+- GraphQL Ticket::Attachments сначала получает Article через Service::Ticket::Article::List с текущим пользователем, затем исключает inline/original-format attachments и дедуплицирует по Store::File id. Это не эквивалент простому Store.list без policy.
+
+### 13.5. Merge, split и import
+
+- Merge реализован через Service::Ticket::Merge с авторизацией update access обеих заявок и делегированием в source_ticket.merge_to. Storage-reference behavior при merge ещё следует проверить отдельными тестовыми сценариями.
+- Split UI в legacy использует app/assets/javascripts/app/controllers/ticket_zoom/article_action/split.coffee; в новом frontend присутствуют split-related tests и FormUpdater::Concerns::AppliesSplitTicketArticle. Последний переносит поля исходного Ticket, link_ticket_id и attachments через form cache.
+- Сам backend mutation/entry point split необходимо ещё точно привязать по GraphQL registry и завершить call graph.
+- Import mode меняет поведение Article: Ticket::Article разрешает специальные update paths; Store#generate_previews пропускает генерацию preview при Setting.get('import_mode'). Importer/attachment factories и postmaster inline references требуют отдельной трассировки.
+
+### 13.6. Подтверждённые исходники и тестовые кандидаты
+
+Backend: app/models/store.rb, app/models/store/file.rb, app/models/store/provider/{db,file,s3}.rb, app/models/application_model/has_attachments.rb, app/models/ticket/article.rb, app/models/concerns/can_clone_attachments.rb, lib/upload_cache.rb, app/services/service/upload_cache/add.rb.
+
+API/security: app/controllers/attachments_controller.rb, app/controllers/upload_caches_controller.rb, app/controllers/ticket_articles_controller.rb, app/controllers/application_controller/has_download.rb, app/controllers/application_controller/has_download/download_file.rb, app/controllers/application_controller/has_download/store_file_body.rb, app/policies/store_policy.rb, app/policies/upload_cache_policy.rb, app/policies/controllers/attachments_controller_policy.rb, app/graphql/gql/queries/ticket/attachments.rb, app/graphql/gql/mutations/form/upload_cache/add.rb.
+
+Split/merge: app/models/form_updater/concerns/applies_split_ticket_article.rb, app/controllers/concerns/clones_ticket_article_attachments.rb, app/services/service/ticket/merge.rb.
+
+Spec candidates (найдены по tree, не запускались): spec/models/store_spec.rb, spec/models/store/file_spec.rb, spec/models/store/provider/db_spec.rb, spec/models/store/provider/file_spec.rb, spec/models/store/provider/s3_spec.rb, spec/models/ticket/article_spec.rb, spec/models/ticket/article/assets_spec.rb, spec/models/concerns/can_clone_attachments_spec.rb, spec/lib/upload_cache_spec.rb, spec/services/service/upload_cache/add_spec.rb, spec/requests/attachments_controller_spec.rb, spec/requests/ticket/article_attachments_spec.rb, spec/requests/upload_cache_spec.rb, spec/graphql/gql/queries/ticket/attachments_spec.rb, spec/graphql/gql/mutations/form/upload_cache/add_spec.rb, spec/system/scenarios/ticket_attachments_spec.rb, spec/system/ticket/zoom/attachments_spec.rb, spec/system/apps/desktop/ticket/split_spec.rb.
+
+### 13.7. Вывод и ограничения
+
+Файловое хранилище — общая инфраструктура, а не изолированная часть Ticket UI. Оно обслуживает Article attachments, raw mail, upload cache, inline images, downloads/previews, search indexing, split/merge, knowledge base и AI attachment readers. Физическое удаление или отключение Store/provider/UploadCache без отдельного dependency audit недопустимо.
+
+Не подтверждены runtime provider setting, фактическое состояние storage, S3 credentials/bucket, поведение на чистой установке, все внешние REST consumers и полный import/postmaster path. Тесты не запускались.
