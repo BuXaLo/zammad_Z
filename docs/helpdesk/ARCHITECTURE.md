@@ -557,3 +557,35 @@ Spec candidates (найдены по tree, не запускались): spec/mo
 Файловое хранилище — общая инфраструктура, а не изолированная часть Ticket UI. Оно обслуживает Article attachments, raw mail, upload cache, inline images, downloads/previews, search indexing, split/merge, knowledge base и AI attachment readers. Физическое удаление или отключение Store/provider/UploadCache без отдельного dependency audit недопустимо.
 
 Не подтверждены runtime provider setting, фактическое состояние storage, S3 credentials/bucket, поведение на чистой установке, все внешние REST consumers и полный import/postmaster path. Тесты не запускались.
+
+
+### 13.8. Уточнение Split call graph и frontend entry point
+
+- Desktop action plugin `app/frontend/shared/entities/ticket-article/action/plugins/split.ts` добавляет действие Split только в agent read context и ведёт на `/tickets/create?splitTicketArticleId=<article id>`. Это frontend navigation, а не самостоятельная mutation создания split-ticket.
+- Ticket create FormUpdater включает `FormUpdater::Concerns::AppliesSplitTicketArticle`. На initial resolve для agent он извлекает Global ID из additional_data, разрешает его через `Gql::ZammadSchema.authorized_object_from_id(... type: Ticket::Article, query: :agent_read_access?)`, проверяет права на form UploadCache и под current user клонирует attachments.
+- FormUpdater выставляет non-inline attachments, link_ticket_id на исходный Ticket, переносит атрибуты Ticket и Article body. Title берётся из Article subject при наличии; owner_id намеренно удаляется. Inline references восстанавливаются через HasRichText.insert_urls и UploadCache.
+- Shared examples `spec/models/form_updater/concerns/applies_split_ticket_article_examples.rb` покрывают link_ticket_id, ticket attributes, title/body, owner exclusion, differing article author, normal attachments, inline Content-ID, чужой form cache, insufficient agent permissions, invalid GID и non-initial update. Это статический анализ примеров; тесты не выполнялись.
+- Следовательно, Split здесь — подготовка формы создания нового Ticket на основе выбранной Article с link-back, а не отдельная операция, которая непосредственно делит существующий Ticket.
+
+### 13.9. Incoming email, Postmaster и attachment reference filter
+
+- `Channel::EmailParser#_process` запускает Postmaster::PreFilter до основной Transaction. Затем в Transaction разрешает sender/session user, находит Ticket для follow-up по ticket id/number (если переданы) либо создаёт новый Ticket, применяет follow-up X-Headers, создаёт Ticket::Article, сохраняет raw email через `save_as_raw` и создаёт Store records для каждого разобранного attachment.
+- После commit выполняются Postmaster::PostFilter backends. Ошибка до commit ведёт к созданию error ticket; ошибка после commit не должна создавать второй Ticket. Это существенная граница обработки входящей почты.
+- Email ContentParser/AttachmentParser разбирают MIME parts, Content-ID, MIME headers и filenames. Видимые text/html/plain body parts не должны повторно попадать как обычные вложения; отдельная raw HTML copy может сохраняться как original-format attachment.
+- `Channel::Filter::AttachmentReferenceRemove` — PreFilter для HTML body: удаляет только img nodes, ссылающиеся на локальные `/api/v1/attachments/` или `/api/v1/ticket_attachment/` URLs (включая URL-encoded/нормализованные варианты). Он не удаляет MIME attachments и не является общим sanitizer всех изображений.
+- Миграция `20260729000001_setting_postmaster_filter_attachment_reference_remove.rb` регистрирует этот prefilter на существующих установках через Setting.create_if_not_exists, если system_init_done уже существует. Это не доказывает фактическое состояние setting на конкретной установке.
+- Frontend composable `useCheckBodyAttachmentReference` отдельно предупреждает агента, если текст содержит attachment-related matchwords, но к форме не добавлены файлы. Это UX-проверка перед отправкой, не backend upload validation.
+
+### 13.10. Import mode и временный UploadCache cleanup
+
+- `Service::System::Import::Run` сначала включает глобальный `import_mode=true`, затем запускает импортный backend (ImportJob или AsyncOtrsImportJob). Режим не является локальным флагом одной Article.
+- `TicketArticlesController#import_start` запрещает CSV import без import_mode. В режиме import update Article допускает полный набор параметров, тогда как вне режима update ограничен internal/highlight. Store#generate_previews пропускает генерацию previews при import_mode.
+- Этот механизм относится к административным/import workflows и не означает, что пользовательские обращения должны создавать Article через import endpoint.
+- `UploadCacheCleanupJob` удаляет Store records UploadCache старше одного месяца, исключая form IDs, сохранённые в Taskbar. Точная периодичность постановки job и runtime schedule ещё не подтверждены.
+
+### 13.11. REST/API и границы доказанного
+
+- Legacy REST остаётся функциональным: TicketArticlesController предоставляет Article CRUD/list, import, attachment download, raw article download, retry security processing и retry WhatsApp media download; AttachmentsController и UploadCachesController обеспечивают upload/cache lifecycle.
+- Ticket article attachment REST endpoint проверяет Ticket visibility, соответствие Article запрошенному Ticket (с учётом merged ticket), Article visibility и membership Store id в attachments Article. Raw article endpoint отдаёт сохранённую RFC822 копию.
+- Найдены конкретные desktop GraphQL consumers для sidebar ticket attachments и split action, а также shared editor upload composable. Полный список всех REST consumers по всему legacy frontend и сторонним интеграциям ещё не закрыт.
+- Import source connectors (Freshdesk/Kayako/OTRS/Zendesk) и CSV Article import — разные flows; не объединять их в одну абстрактную «импортную» зависимость.
