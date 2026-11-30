@@ -271,3 +271,15 @@ Ticket audit продолжается до закрытия следующих �
 6. Для Zendesk отдельно проверять retry exhaustion, skipped action, HandleFailure и повторное выполнение nested Request → Add.
 7. Не вводить общую retry policy, не изучив runner и ImportJob orchestration: sequence base только задаёт порядок units.
 8. До локального полного inventory не удалять legacy REST endpoints, UploadCache code paths, importer units или HasAttachments concern.
+
+
+## 19. Требования после ImportJob/Sequencer execution audit
+
+1. Не считать `ImportJob.result` durable checkpoint: sequence mixin очищает result перед запуском, а statistics store сохраняет его периодически.
+2. Не обещать resume с последнего ресурса/unit без подтверждения backend-specific cursor и persistence.
+3. Сохранять различие `Import::IntegrationBase` и `Import::Base`: их reschedule defaults различаются.
+4. Сохранять локальную семантику `HandleFailure` и `Skip::Action`; не заменять её общей retry policy без изучения всех unit chains.
+5. Для importer изменений проверять оба исхода: пойманная ошибка с `action: :failed` и непойманное исключение, доходящее до ImportJob.
+6. Для statistics проверять accumulator diff reset и периодическую запись result; не использовать её как подтверждение атомарности импорта.
+7. OTRS рассматривать отдельно от Sequencer-based importers: threaded offsets и factory transactions требуют собственного аудита.
+8. До локального runtime не отмечать ImportJob/Sequencer specs пройденными; чтение spec подтверждает только наличие сценариев.
