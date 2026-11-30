@@ -784,3 +784,52 @@ Scopes различают:
 
 Отдельно требуется проследить, как конкретные backend classes зарегистрированы/вызываются в UI и settings, а также как выполняется recovery каждого backend. Не следует считать все importer paths единым механизмом.
 
+## 13.24. OTRS threaded importer и attachment recovery; pagination других importers
+
+### OTRS execution model — отдельный путь
+
+OTRS не использует общий Sequencer. Entry point Import::OTRS.start выполняет проверки, prerequisites, базовые справочники, пользователей и затем threaded_import('Ticket'). Background entry point — AsyncOtrsImportJob → Import::OTRS.start_bg; состояние выполнения публикуется через Rails.cache.
+
+threaded_import по умолчанию использует 8 потоков и limit 20. Потоки получают непересекающиеся интервалы по формуле:
+
+offset = loop_count * (thread_count * limit) + (thread_no - 1) * limit + start_offset_base
+
+Таким образом, при 8 потоках и limit 20 обрабатываются блоки по 20 записей с шагом 160. Import::OTRS.start(args) принимает threads, limit, offset; offset позволяет вручную начать с заданной позиции, но универсального автоматически сохраняемого per-thread checkpoint в просмотренном коде нет. Комментарий примера в start упоминает thread:, однако реализация использует threads: и не читает отдельный thread selector.
+
+Каждый поток сбрасывает column information для Ticket, затем выполняет собственный цикл загрузки. Thread.abort_on_exception = true; исключение в worker потоке прерывает выполнение процесса/родительского потока, а не превращается в локальный failed action на запись. По завершении каждого потока закрывается его ActiveRecord connection; основной поток join-ит workers.
+
+### OTRS Requester и Factory
+
+Requester.load отправляет Limit/Offset/Diff в Migrator API. При ошибке запроса выполняется до трёх попыток с задержкой tries * (retry_sleep || 15). Это retry HTTP-запроса чанка, а не checkpoint обработки локальных записей.
+
+Import::BaseFactory#import_action обходит records по одному и вызывает factory backend. В общей реализации нет транзакции на весь chunk. Поэтому нельзя предполагать атомарный rollback чанка при ошибке одной записи.
+
+### OTRS attachment semantics
+
+Import::OTRS::Article::AttachmentFactory:
+- Base64-декодирует Filename и Content;
+- создаёт Store row с object Ticket::Article и o_id local_article.id;
+- сериализует Store.create! через class-level Mutex;
+- при равном количестве remote/local attachments пропускает импорт;
+- при несовпадении количества сначала удаляет все локальные attachments, затем создаёт remote attachments по одному.
+
+Сравнение только количества не доказывает идентичность файлов. Ошибка после удаления старых файлов или после частичной записи может оставить неполный набор. Автоматического rollback всей замены набора в этом factory нет. Unit spec проверяет import, delete-and-reimport и skip при одинаковом count; fault-injection при сбое между delete и последним Store.create! в прочитанном spec отсутствует.
+
+### Freshdesk pagination and recovery boundary
+
+Import::Freshdesk::Tickets использует page 1..300 циклически (iteration modulo 300), сортирует по updated_at ascending и при переходе к следующему циклу обновляет updated_since по последней записи предыдущего цикла, а также передаёт skipped resource id для исключения граничной записи. Это API pagination/windowing, а не автоматически подтверждённый durable checkpoint: значения вычисляются в ходе текущей итерации unit; persistence/restart behavior требует отдельной проверки всего resource runner.
+
+### Kayako attachment failure behavior
+
+Import::Kayako::Post::Attachments удаляет локальные не-inline attachments при несовпадении количества, затем запускает download threads. Ошибки внутри sync rescue-ятся и только логируются; исключение не передаётся Sequencer/ImportJob через этот метод. Следовательно, importer может продолжить работу с неполным набором вложений без failed action на Article. Это отличается от OTRS worker failure и Zendesk request retry.
+
+### Zendesk retry and attachment reconciliation
+
+Zendesk resource iteration оборачивает NetworkError/SSL errors retry loop до 10 повторов с паузой 10 секунд (с отдельным исключением для ожидаемых 403 UserField/OrganizationField). Ticket export использует incremental export API и обновляет total по текущей странице/запросу. Attachment reconciliation удаляет локальные non-inline attachments при несовпадении remote/local count и затем запускает nested subobject processing. Request/Add для каждого attachment — отдельный механизм и его retry/error semantics нужно оценивать отдельно от общего resource iteration.
+
+### Test evidence (not executed)
+
+- OTRS attachment factory spec подтверждает equal-count skip и delete/reimport при count mismatch; не проверяет отказ посреди повторной загрузки.
+- OTRS integration spec проверяет full import против заранее заданного migrator и количество Store rows/attachments; требует внешние env credentials и не запускался.
+- Freshdesk/Kayako/Zendesk integration specs запускают full ImportJob с VCR и сверяют итоговые statistics; они не являются fault-injection tests.
+- Все перечисленные specs только прочитаны, запуск не выполнялся.
