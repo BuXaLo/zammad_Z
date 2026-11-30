@@ -622,3 +622,41 @@ Attachment/storage: **основная модель хранения, upload cac
 - [ ] Запустить targeted RSpec и fault-injection tests в локальном окружении.
 
 **Статус этапа 9:** частично выполнен. Общий ImportJob/Sequencer control flow изучен статически; backend-specific recovery и полная инвентаризация ещё не закрыты. Никакие тесты не запускались.
+
+## Этап 9 (часть 3). OTRS threaded importer и importer-specific attachment behavior — 2026-11-30
+
+**Объём:** read-only анализ OTRS entry points, threaded chunk algorithm, Requester retry, BaseFactory, OTRS attachment factory и unit/integration specs; дополнительно проверены Freshdesk ticket pagination, Kayako attachment threads и Zendesk incremental export/attachment reconciliation. Stable base: 7cee3241bdea4029fa03d6f7f5addcd0873219ac. Код не менялся, тесты не запускались.
+
+### Подтверждённые результаты
+
+1. OTRS использует отдельный importer path, не Sequencer. Background: AsyncOtrsImportJob → Import::OTRS.start_bg → Import::OTRS.start.
+2. OTRS threaded import по умолчанию: 8 потоков, chunk limit 20. Потоки берут interleaved chunks с шагом threads * limit; offset может быть передан вручную. Автоматический durable per-thread checkpoint не обнаружен.
+3. Реальный аргумент реализации — threads:, limit:, offset:. Комментарий примера в start указывает thread:, но код не использует такой selector.
+4. Thread.abort_on_exception = true; ошибка worker не обрабатывается как локальный failed record. Каждая thread закрывает ActiveRecord connection после своего цикла.
+5. OTRS Requester повторяет ошибочный API request максимум три раза с возрастающей задержкой. Это retry загрузки chunk, не retry локального import каждой записи.
+6. BaseFactory обрабатывает записи по одной; общей transaction на chunk в просмотренном коде нет.
+7. OTRS AttachmentFactory сравнивает только count. При равном count пропускает импорт; при различии удаляет все текущие attachments и создаёт новые по одному под Mutex. Ошибка посреди замены потенциально оставляет частичный набор; проверка checksum/идентичности remote files этим условием не обеспечивается.
+8. Freshdesk Tickets использует page 1..300, updated_at ascending, updated_since на последнюю запись предыдущего цикла и skipped resource id для граничной записи. Это cursor/windowing в рамках unit execution; durable restart checkpoint пока не подтверждён.
+9. Kayako Post::Attachments удаляет local non-inline attachments при count mismatch, загружает файлы в threads, но rescue внутри sync только логирует ошибку. Внешний Sequencer может не увидеть attachment failure как failed action.
+10. Zendesk resource iteration имеет retry для NetworkError/SSL до 10 раз с паузой 10 секунд, с отдельной обработкой ожидаемых 403. Ticket export использует incremental export mixin; attachment reconciliation — отдельный путь.
+11. OTRS attachment unit spec проверяет import, reimport и equal-count skip, но не fault injection в середине загрузки. OTRS integration spec требует внешний Migrator. Freshdesk/Kayako/Zendesk integration specs проверяют ожидаемую итоговую статистику с VCR. Ничего не запускалось.
+
+### Архитектурные риски/сценарии тестирования
+
+- OTRS: ошибка после удаления старых attachments и до завершения Store.create! всех remote attachments.
+- OTRS: исключение в одном worker при одновременной обработке других chunks; последствия для уже сохранённых записей и возможности повторного старта с offset.
+- Kayako: remote download error после удаления локального набора; проверить, отражается ли неполнота в ImportJob result и повторном запуске.
+- Freshdesk: сбой на границе page cycle 300/1, повторная запись последнего updated_at/id и корректность skipped_resource_id.
+- Zendesk: исчерпание retry в resource iteration отдельно от retry nested attachment Request.
+- Для всех importer: проверять повторный запуск после частичного импорта и идентичность attachments, а не только их количество.
+
+### Открытые задачи
+
+- [ ] Проверить persistence/uniqueness semantics remote IDs для Freshdesk/Kayako/Zendesk при повторном full import.
+- [ ] Проследить Kayako cases/posts sequence и полный порядок attachments относительно Article save на конкретных units.
+- [ ] Разобрать Zendesk incremental export cursor persistence и resume boundaries.
+- [ ] Полный Store owner inventory (HasAttachments, cleanup callbacks, прямые Store writers/deleters).
+- [ ] Полный REST/mobile consumer inventory.
+- [ ] Выполнить локальный grep по checkout и targeted fault-injection RSpec.
+
+**Статус этапа 9:** importer execution изучен значительно глубже, но Ticket audit не закрыт. Функциональный код не менялся; RSpec не запускался.
