@@ -247,3 +247,15 @@ Ticket audit продолжается до закрытия следующих �
 4. До изменения Merge/delete логики добавить или выполнить regression coverage обычных attachments + raw RFC822 Store object через Merge, удаление source и удаление target.
 5. Не менять Store provider code без fault-injection проверки последовательностей provider write / DB metadata / source delete. Эти операции не образуют единую транзакцию между PostgreSQL и DB/FS/S3.
 6. Завершить полный owner inventory локальным поиском по checkout. GitHub code search без результатов не является подтверждением отсутствия дополнительных consumers.
+
+
+## 17. Уточнение плана после REST и importer retry audit
+
+1. Сохранить оба REST upload surfaces (`attachments` и `upload_caches`) до завершения inventory legacy/mobile/external consumers. Не считать наличие GraphQL upload mutations заменой REST.
+2. Сохранить form ownership, creator attribution, policy checks и `form_id` при upload/clone flows.
+3. Не менять importer attachment behavior до проверки retry/resume semantics всего sequencer, а не только отдельного unit.
+4. Для Freshdesk/Kayako/OTRS отдельно проверить сценарий удаления старых attachments при count mismatch с последующей частичной ошибкой download и повторным запуском.
+5. Для Zendesk проверить исчерпание пяти HTTP попыток, skipped action, HandleFailure и возобновление import sequence.
+6. Count equality не использовать как гарантию целостности файлов; если потребуется менять fast skip, сначала определить стоимость сравнения remote metadata/checksum и совместимость importer.
+7. Полный owner/consumer inventory выполнять локальным search по checkout на точном stable base; GitHub search по default branch и tree path listing не подтверждают отсутствие дополнительных usages.
+8. Не менять функциональный код в рамках архитектурного аудита. После получения локального окружения сначала добавить/выполнить targeted regression tests, затем отдельно согласовать любые исправления.
