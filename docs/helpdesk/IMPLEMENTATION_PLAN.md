@@ -283,3 +283,16 @@ Ticket audit продолжается до закрытия следующих �
 6. Для statistics проверять accumulator diff reset и периодическую запись result; не использовать её как подтверждение атомарности импорта.
 7. OTRS рассматривать отдельно от Sequencer-based importers: threaded offsets и factory transactions требуют собственного аудита.
 8. До локального runtime не отмечать ImportJob/Sequencer specs пройденными; чтение spec подтверждает только наличие сценариев.
+
+## 20. Требования после OTRS/Freshdesk/Kayako/Zendesk importer audit
+
+1. OTRS сохранять как отдельный importer path; не пытаться унифицировать его с Sequencer без отдельного обоснования.
+2. При изменениях OTRS сохранять семантику threads, limit, offset, межпоточное распределение chunks и закрытие ActiveRecord connections.
+3. Не считать OTRS offset durable checkpoint: это ручной параметр старта, если не доказано дополнительное persistence.
+4. OTRS attachment reimport требует теста на сбой после удаления старого набора и до завершения записи нового набора.
+5. Не считать равное количество attachments доказательством идентичности содержимого. При будущей переработке отдельно согласовать checksum/remote ID reconciliation, не менять поведение без анализа совместимости.
+6. Для Kayako не скрывать attachment download errors: текущий sync rescue логирует исключение; любое изменение error propagation должно иметь regression tests и оценку влияния на full import.
+7. Для Freshdesk сохранять page cycle/updated_since/skipped resource boundary semantics и проверять restart на границах циклов.
+8. Для Zendesk отдельно тестировать общий incremental export retry и вложенный attachment Request retry; это разные уровни.
+9. Для importer regression tests проверять remote/local attachment identity, не только count, и partial-failure recovery.
+10. До полного inventory не удалять OTRS importer, legacy import endpoints или attachment factory paths.
