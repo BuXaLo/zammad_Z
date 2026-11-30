@@ -555,3 +555,38 @@ Attachment/storage: **основная модель хранения, upload cac
 - [ ] Запустить REST attachment/upload, importer attachment, Store/provider и Ticket merge specs в воспроизводимом локальном окружении.
 
 **Ограничения:** GitHub code search не дал usable matches; локального checkout/ripgrep, runtime и RSpec в этом проходе нет. Никакие тесты не отмечены пройденными.
+
+
+## Этап 9 (часть 1). UploadCache lifecycle и importer sequence boundaries — 2026-11-30
+
+**Объём:** дополнительное read-only чтение UploadCache, Taskbar cleanup, service transaction и importer sequence ordering на stable base `7cee3241bdea4029fa03d6f7f5addcd0873219ac`. Полный owner/consumer inventory не закрыт.
+
+### Новые подтверждённые детали
+
+1. UploadCache — временная Store ownership convention (`object='UploadCache'`, `o_id=form_id`), не самостоятельный provider.
+2. UploadCache read/delete по умолчанию user-scoped при наличии `UserInfo.current_user_id`; userless destroy удаляет все записи данного form_id. `remove_item` проверяет привязку Store row к form_id и UploadCache object; authorization реализована отдельно через Pundit.
+3. Taskbar хранит form_id в state и очищает соответствующий UploadCache при destroy.
+4. UploadCacheCleanupJob удаляет записи старше одного месяца, кроме form_id, найденных в Taskbar. Очистка выполняется пакетами.
+5. Service::UploadCache::Add требует current user, авторизует копируемые исходные attachments и добавляет файлы внутри ActiveRecord transaction. Provider writes остаются внешним ресурсом и не включаются в общую ACID transaction с PostgreSQL.
+6. Freshdesk Conversation и Kayako Post sequences сохраняют Article до выполнения обычного attachment unit. Следовательно, ошибка скачивания вложений может оставить сохранённый Article с неполным набором attachments.
+7. Zendesk Comment Attachment реализован nested sequence Request → Add; retry находится в Request unit, обработка ошибки Store create — в Add через HandleFailure.
+8. Sequencer::Sequence::Base определяет ordered units, но не устанавливает универсальную retry/rollback policy. Нужно проследить runner и ImportJob execution path.
+9. Найдены тестовые suites UploadCache (request, policies, GraphQL add/remove, service, cleanup job), Freshdesk Conversation, Kayako Post, Zendesk attachment request, Store и Store::File. Тесты не запускались.
+
+### Важные корректировки предыдущих выводов
+
+- Утверждение «UploadCache destroy всегда удаляет все файлы form_id» неверно без уточнения контекста: при текущем user id удаляются только файлы этого пользователя; без user context — все файлы form_id.
+- Наличие ActiveRecord transaction в Service::UploadCache::Add не гарантирует откат provider blobs при rollback PostgreSQL.
+- Для Freshdesk/Kayako обычный attachment download выполняется после сохранения Article; это делает частичное состояние импорта явным сценарием, который следует тестировать отдельно.
+
+### Что остаётся незакрытым
+
+- [ ] Полный inventory всех моделей с HasAttachments / attachments_cleanup! и всех прямых Store writers/deleters.
+- [ ] Полный поиск REST/mobile consumers и внешних integrations.
+- [ ] Проследить Sequencer runner, ImportJob orchestration, retry/resume и failure propagation.
+- [ ] Проверить поведение UploadCache при rollback после provider write и очистку orphaned blobs.
+- [ ] Добавить/запустить targeted partial-failure tests для Freshdesk/Kayako/Zendesk и UploadCache.
+- [ ] Полный локальный grep по точному stable checkout всё ещё необходим; GitHub tree listing и default-branch code search не являются доказательством полноты.
+
+**Статус этапа 9:** частично выполнен. Это продолжение аудита, не завершение Ticket audit. Функциональный код не менялся, RSpec не запускался.
+
