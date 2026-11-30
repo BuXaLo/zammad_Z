@@ -742,3 +742,45 @@ Count equality — только fast skip heuristic: равное количес
 - Store and Store::File specs покрывают CRUD/provider behavior, checksum verification/repair и move; наличие этих specs не доказывает fault-injection покрытия каждого промежуточного failure point.
 - UploadCache имеет отдельные request, policy, GraphQL mutation, cleanup job и service specs.
 
+
+## 13.23. ImportJob и Sequencer: execution, failure и restart semantics
+
+### ImportJob lifecycle
+
+`ImportJob#start` устанавливает `started_at`, сохраняет запись, создаёт backend по `name.constantize` и вызывает `start`. Любое исключение перехватывается на уровне ImportJob: сообщение записывается в `result[:error]`, а `finished_at` устанавливается в ensure. Поэтому ошибка backend не оставляет job незавершённым при штатном выходе из метода.
+
+Обычный background entry point — `AsyncImportJob#perform`, который вызывает `import_job.start`; максимальное время job задано как 7 дней. Создание ImportJob с `start_after_creation` ставит AsyncImportJob через `after_create_commit`.
+
+Scopes различают:
+- `unfinished`: начатые jobs без finished_at, dry runs включены;
+- `running`: unfinished sync jobs, dry runs исключены;
+- `sync_pending?`: queued/running non-dry-run jobs без finished_at.
+
+### Restart после перезапуска background worker
+
+`ImportJob#reschedule?` делегирует backend, если тот реализует метод. `Import::IntegrationBase#reschedule?` сообщает о restart и возвращает true; `Import::Base#reschedule?` по умолчанию возвращает false. Это backend-specific решение, а не общее свойство всех импортов.
+
+`Import::IntegrationBase` при reschedule сообщает пользователю о рестарте. Но используемый `Import::Mixin::Sequence#process` перед каждым новым запуском очищает `ImportJob.result` и запускает sequence с начала. Сохранённый result не является checkpoint/offset cursor. По изученному generic sequence path возобновление с конкретного unit не реализовано.
+
+`ImportJob.cleanup_import_jobs` помечает оставшиеся unfinished jobs как завершённые с interruption error, если они не обновлялись с момента начала cleanup. Это cleanup/диагностика, не автоматический checkpoint restore.
+
+### Sequencer error propagation
+
+`Sequencer#process` выполняет units последовательно через общий `Sequencer::State`. Исключения по умолчанию не перехватываются Sequencer и прерывают текущую sequence; cleanup состояния выполняется после успешного выхода из блока unit, а не через гарантированный ensure.
+
+Часть model units явно перехватывает исключения через `HandleFailure`: записывает exception и action `:failed`. Units с `Skip::Action` могут пропустить дальнейшую обработку при action `:failed` или `:skipped`. Это локальная бизнес-обработка ошибок, не универсальная retry-механика. Ошибки, не пойманные unit, поднимаются до ImportJob и становятся `result[:error]`.
+
+### Statistics persistence
+
+`Statistics::Update` суммирует diff с предыдущим `ImportJob.result` и очищает diff, чтобы не прибавлять его повторно. `Statistics::Store` обновляет result в базе не чаще одного раза в 10 секунд, при этом вызывающий unit может сохранить финальную статистику после завершения sub-sequence. Это progress reporting/statistics, не гарантия атомарного checkpoint для каждого импортированного ресурса.
+
+### Backend distinctions and audit boundary
+
+- `Import::IntegrationBase` содержит reschedule behavior и проверки активного integration/configuration.
+- `Import::Base` имеет default `reschedule? => false`.
+- Freshdesk, Kayako и Zendesk в проверенных файлах наследуются от `Import::Base` и используют `Import::Mixin::Sequence`; нельзя автоматически переносить на них поведение IntegrationBase.
+- LDAP наследуется от IntegrationBase и использует sequence mixin.
+- OTRS использует отдельный threaded/factory importer path, не общий Sequencer flow.
+
+Отдельно требуется проследить, как конкретные backend classes зарегистрированы/вызываются в UI и settings, а также как выполняется recovery каждого backend. Не следует считать все importer paths единым механизмом.
+
