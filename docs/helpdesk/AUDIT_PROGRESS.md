@@ -29,7 +29,8 @@
 | 3 | Chat | Частично | Изучены модели Chat/Session/Message, REST routes/controllers, legacy UI entry points и часть specs; Chat → Ticket trace не завершён |
 | 4 | AI | Частично | Найдены модели/services/controllers/policies/routes и Ticket coupling; полный frontend/GraphQL/settings/migrations inventory не завершён |
 | 5 | Keycloak / OIDC | Частично | Изучены auth routes, OmniAuth initializer/strategy, SessionsController concern и Authorization provider; Keycloak realm/claims/roles configuration не проверена |
-| 6 | Контрольные тесты | Частично | Найдены отдельные Chat/Ticket/AI GraphQL specs и правила запуска; тесты не запускались, полный baseline не зафиксирован |\n| 7 | Ticket attachments / Store / UploadCache | Частично (статический проход) | Изучены Store providers, SHA-256 deduplication, Article/raw mail, UploadCache, REST/GraphQL access, download policies и split attachment preparation; runtime/import/postmaster/REST consumers/tests остаются открыты |
+| 6 | Контрольные тесты | Частично | Найдены отдельные Chat/Ticket/AI GraphQL specs и правила запуска; тесты не запускались, полный baseline не зафиксирован |
+| 7 | Ticket attachments / Store / UploadCache | Частично (статический проход) | Изучены Store providers, SHA-256 deduplication, Article/raw mail, UploadCache, REST/GraphQL access, download policies и split attachment preparation; runtime/import/postmaster/REST consumers/tests остаются открыты |
 
 ## Выполнено в первичном проходе
 
@@ -384,3 +385,45 @@ Attachment/storage: **основная модель хранения, upload cac
 - [ ] Проверить Postmaster filter settings на runtime clean install и фактическую последовательность с настройками/адаптерами.
 - [ ] Запустить follow_up_check/follow_up_possible/merged/bounce specs, email_parser specs, ticket merge specs, REST controller/policy specs, UploadCache cleanup specs и frontend split/attachment tests.
 - [ ] Проверить merge edge cases с raw email, duplicate Store::File references, download links, realtime и external sync в runtime tests.
+
+
+## Этап 5. Повторная сверка существующей документации и scheduler — 2026-11-30
+
+**Цель:** перед продолжением аудита проверить существующие инструкции/архитектурные материалы проекта и не создавать параллельные документы.
+
+### Прочитанные документы
+
+- `AGENTS.md` — symlink на `.dev/ai-agent-instructions.md`; upstream architecture overview, каталог слоёв, команды, ссылки на agent docs и CodeGraph policy.
+- `.dev/agent_docs/code_analysis.md` — fallow scope, автоматические hooks, ограничения анализа и безопасный dead-code workflow.
+- `docs/helpdesk/AGENTS.md` — правила форка и ограничение текущего этапа: только документационные изменения.
+- `docs/helpdesk/ARCHITECTURE.md`, `AUDIT_PROGRESS.md`, `IMPLEMENTATION_PLAN.md` — существующая архитектурная карта, журнал и план.
+
+### Результат инвентаризации документации
+
+- Существующие материалы форка уже содержат нужные три рабочих документа и отдельные правила агента. Других markdown-файлов аудита/архитектуры по именам в `docs/`, `doc/` и `.dev/` не обнаружено.
+- Новые параллельные ARCHITECTURE/AUDIT документы не создавались.
+- Корневой AGENTS symlink сохранён; upstream instructions не изменялись.
+- Ветка не содержит `.codegraph/`; CodeGraph не запускался и не инициализировался.
+- В журнале исправлены два случайных буквальных `\\n` в markdown-таблицах, возникших при предыдущей записи документации.
+
+### Scheduler / UploadCache
+
+Изучены `db/seeds/schedulers.rb`, `app/models/scheduler.rb`, `app/jobs/upload_cache_cleanup_job.rb`, `spec/jobs/upload_cache_cleanup_job_spec.rb`.
+
+Подтверждено по исходникам:
+
+1. Scheduler seed регистрирует `UploadCacheCleanupJob.perform_now` как «Delete old upload cache entries.» с периодом один месяц, priority 2 и active true.
+2. Это seed default, а не снимок реально работающей установки. Runtime Scheduler row, last_run, status и возможные администраторские изменения не проверялись.
+3. Job удаляет UploadCache Store rows старше месяца, кроме form IDs, сохранённых в Taskbar; работает пакетами и безопасно завершает работу при отсутствии Store::Object UploadCache.
+4. Spec содержит проверки очистки трёх устаревших записей, сохранения Taskbar cache entry и отсутствующего UploadCache object. Тесты не запускались.
+5. В scheduler seed также подтверждены интервалы Ticket pending 15 min, escalation 5 min, auto-unassign 10 min, Channel.fetch_async 30 sec и ImportJob.start_registered 1 hour; это defaults, не runtime values.
+
+### Важные ограничения и дальнейшие задачи
+
+- [ ] Получить runtime snapshot Scheduler/Settings на чистой установке, если доступно воспроизводимое окружение; seed values не считать доказательством runtime state.
+- [ ] Продолжить полный inventory REST consumers, включая mobile legacy и external API consumers.
+- [ ] Завершить Store consumers вне Ticket (модели, использующие HasAttachments/Store, AI/Knowledge Base и другие домены) через исходники и call graph.
+- [ ] Проверить importer implementations и их attachment/raw mail behavior.
+- [ ] Запустить UploadCache cleanup, Postmaster, follow-up, merge, REST и frontend tests в локальном окружении; запусков в этом этапе не было.
+
+**Статус:** документационный inventory завершён для имеющихся инструкций; scheduler registration UploadCacheCleanupJob найден статически. Runtime и тестовые проверки остаются открытыми.
