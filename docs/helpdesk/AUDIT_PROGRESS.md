@@ -312,3 +312,41 @@ Ticket lifecycle: **основные доменные и side-effect цепоч�
 ### Статус
 
 Attachment/storage: **основная модель хранения, upload cache, REST/GraphQL access и Article/split attachment paths статически изучены; аудит остаётся частичным до runtime snapshot, REST consumer inventory, import/postmaster/merge edge cases и тестов.**
+
+
+### Дополнение к этапу 4 — Split / Postmaster / Import / cleanup
+
+**Дополнительно изучено:**
+
+- app/frontend/shared/entities/ticket-article/action/plugins/split.ts — Desktop Split action и URL ticket create.
+- app/models/form_updater/updater/ticket/create.rb — подключение AppliesSplitTicketArticle к Ticket create form updater.
+- app/models/form_updater/concerns/applies_split_ticket_article.rb — Global ID authorization, upload cache authorization, cloning attachments, перенос полей и link_ticket_id.
+- spec/models/form_updater/concerns/applies_split_ticket_article_examples.rb — существующие shared examples для split/attachments/security (не запускались).
+- app/models/channel/email_parser.rb, app/models/channel/email_parser/content_parser.rb, app/models/channel/email_parser/attachment_parser.rb — pre/post filters, transaction boundary, Ticket/Article/raw mail и MIME attachment creation.
+- app/models/channel/filter/attachment_reference_remove.rb и spec/models/channel/filter/attachment_reference_remove_spec.rb — удаление локальных attachment img references из входящего HTML body; MIME files не удаляются.
+- db/migrate/20260729000001_setting_postmaster_filter_attachment_reference_remove.rb — регистрация prefilter на уже инициализированных инсталляциях.
+- app/services/service/system/import/run.rb, app/graphql/gql/mutations/system/import/start.rb, app/controllers/ticket_articles_controller.rb — global import_mode, background import entry points и CSV Article import guard.
+- app/jobs/upload_cache_cleanup_job.rb — удаление UploadCache Store rows старше месяца, кроме Taskbar form IDs.
+- app/frontend/shared/composables/form/useCheckBodyAttachmentReference.ts — frontend confirmation при упоминании вложений без добавленных файлов.
+- app/frontend/shared/components/Form/fields/FieldEditor/composables/useAttachments.ts и desktop ticketAttachments query/composable — editor uploads и GraphQL sidebar consumer.
+
+**Новые подтверждённые выводы:**
+
+1. Split action ведёт в Ticket create form с splitTicketArticleId; отдельной операции «разделить существующий Ticket» на этом пути не обнаружено. FormUpdater разрешает Article Global ID с agent_read_access, клонирует файлы в UploadCache, переносит ticket/article fields, исключает owner_id и устанавливает link_ticket_id.
+2. Существующие shared examples уже покрывают важные split attachment/security cases, включая inline Content-ID и чужой form cache. Их выполнение остаётся обязательной проверкой.
+3. Email parser запускает prefilters до Transaction, внутри транзакции создаёт/находит Ticket, Article, raw RFC822 copy и Store attachments, затем выполняет postfilters после commit. Ошибки до и после commit обрабатываются по-разному.
+4. AttachmentReferenceRemove удаляет только локальные img URL references из HTML тела входящего письма; он не удаляет MIME attachments. Настройка добавляется миграцией только для уже инициализированных систем; runtime setting не снимался.
+5. Import mode глобально включается System::Import::Run. Он разрешает расширенный Article update, нужен CSV Article import и отключает Store preview generation. Интеграционные import connectors и CSV import — разные потоки.
+6. UploadCacheCleanupJob удаляет cache Store старше месяца, исключая form IDs из Taskbar. Расписание запуска пока не проверено.
+7. Legacy REST Article endpoints содержат не только CRUD, но и import, attachment/raw mail download, attachment clone, retry security processing и retry WhatsApp media. Удалять их как «старый API» без consumer inventory нельзя.
+
+**Оставшиеся задачи:**
+
+- [ ] Найти и перечислить все вызовы REST Article/attachment/upload cache в legacy frontend (включая Backbone/CoffeeScript) и публичные интеграционные контракты.
+- [ ] Проверить registry/registration и фактические runtime values Postmaster::PreFilter/PostFilter, включая attachment reference filter.
+- [ ] Проверить job schedule UploadCacheCleanupJob на чистой установке и наличие активных Taskbar form IDs.
+- [ ] Проверить importer implementations: CSV Article import и Freshdesk/Kayako/OTRS/Zendesk import connectors отдельно; установить, как каждый переносит raw mail/attachments.
+- [ ] Проверить follow-up matching и threading (Message-ID, In-Reply-To, References, configured search-in) с вложениями и повторными письмами.
+- [ ] Проверить split/merge attachment behavior на реальных RSpec/system runs; shared examples пока только прочитаны.
+- [ ] Получить runtime snapshot storage_provider, import_mode, postmaster filters и scheduler.
+- [ ] Запустить соответствующие specs в локальном окружении.
