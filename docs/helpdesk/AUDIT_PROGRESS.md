@@ -29,7 +29,7 @@
 | 3 | Chat | Частично | Изучены модели Chat/Session/Message, REST routes/controllers, legacy UI entry points и часть specs; Chat → Ticket trace не завершён |
 | 4 | AI | Частично | Найдены модели/services/controllers/policies/routes и Ticket coupling; полный frontend/GraphQL/settings/migrations inventory не завершён |
 | 5 | Keycloak / OIDC | Частично | Изучены auth routes, OmniAuth initializer/strategy, SessionsController concern и Authorization provider; Keycloak realm/claims/roles configuration не проверена |
-| 6 | Контрольные тесты | Частично | Найдены отдельные Chat/Ticket/AI GraphQL specs и правила запуска; тесты не запускались, полный baseline не зафиксирован |
+| 6 | Контрольные тесты | Частично | Найдены отдельные Chat/Ticket/AI GraphQL specs и правила запуска; тесты не запускались, полный baseline не зафиксирован |\n| 7 | Ticket attachments / Store / UploadCache | Частично (статический проход) | Изучены Store providers, SHA-256 deduplication, Article/raw mail, UploadCache, REST/GraphQL access, download policies и split attachment preparation; runtime/import/postmaster/REST consumers/tests остаются открыты |
 
 ## Выполнено в первичном проходе
 
@@ -100,7 +100,7 @@
 | 2026-11-30 | Создан первичный журнал архитектурного аудита; выполнен read-only проход по шести направлениям |
 | 2026-11-30 | Углублён Ticket lifecycle: REST/GraphQL paths, policies, transaction dispatch и callbacks |
 | 2026-11-30 | Прослежены transaction backends, scheduler/SLA, Article communication jobs, search, merge и Vue GraphQL clients; документация ARCHITECTURE/PLAN обновлена |
-| 2026-11-30 | Углублён Ticket lifecycle: уточнено различие REST/GraphQL write paths, описаны callbacks, policies, transaction dispatch и набор baseline specs |
+| 2026-11-30 | Углублён Ticket lifecycle: уточнено различие REST/GraphQL write paths, описаны callbacks, policies, transaction dispatch и набор baseline specs |\n| 2026-11-30 | Выполнен статический аудит Ticket attachments / Store / UploadCache; обновлены ARCHITECTURE, AUDIT_PROGRESS и IMPLEMENTATION_PLAN; тесты не запускались |
 
 
 ## Этап 2. Углублённый аудит жизненного цикла Ticket — выполнен первичный проход
