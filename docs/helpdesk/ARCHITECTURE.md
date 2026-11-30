@@ -589,3 +589,30 @@ Spec candidates (найдены по tree, не запускались): spec/mo
 - Ticket article attachment REST endpoint проверяет Ticket visibility, соответствие Article запрошенному Ticket (с учётом merged ticket), Article visibility и membership Store id в attachments Article. Raw article endpoint отдаёт сохранённую RFC822 копию.
 - Найдены конкретные desktop GraphQL consumers для sidebar ticket attachments и split action, а также shared editor upload composable. Полный список всех REST consumers по всему legacy frontend и сторонним интеграциям ещё не закрыт.
 - Import source connectors (Freshdesk/Kayako/OTRS/Zendesk) и CSV Article import — разные flows; не объединять их в одну абстрактную «импортную» зависимость.
+
+
+### 13.12. Email follow-up matching и threading
+
+- Основной backend — `Channel::Filter::FollowUpCheck`. Сначала учитывается уже установленный `x-zammad-ticket-id`, затем номер Ticket в subject. Дополнительные источники включаются настройкой `postmaster_follow_up_search_in`: body, attachment, References/In-Reply-To и subject_references.
+- Body HTML предварительно преобразуется в text. Attachment search проверяет только text/html и text/plain вложения; это не полнотекстовый поиск по любому бинарному файлу.
+- Для References/In-Reply-To Zammad вычисляет MD5 каждого Message-ID и ищет `Ticket::Article.message_id_md5`, затем выбирает последнюю Article по created_at/id. Message-ID не следует трактовать как единственный критерий: subject_references дополнительно сверяет очищенную тему с первой Article найденного Ticket.
+- По умолчанию поиск по References не включён в checkbox setting, но используется для auto-response и при `ticket_hook_position == 'none'`. Это условие важно при настройке почтового канала.
+- `FollowUpPossibleCheck` применяет group follow-up policy для закрытых/merged/removed состояний: может убрать ticket id и номер, чтобы создать новый Ticket. `FollowUpAssignment` может назначить follow-up owner на system user при закрытом Ticket и соответствующих group settings. `FollowUpMerged` перенаправляет follow-up с merged source на parent/target Ticket. `BounceFollowUpCheck` извлекает RFC822 attachment из bounce и сопоставляет Message-ID.
+- EmailParser гарантирует Message-ID: если входящий email не содержит корректного значения, генерирует стабильный ID на основе MD5 raw message и sender domain. После сохранения Article сохраняет raw email и attachments; follow-up lookup опирается на message_id_md5.
+
+### 13.13. Merge — фактическая судьба Article и attachments
+
+- `Service::Ticket::Merge` проверяет agent_update_access для source и target и вызывает `source_ticket.merge_to`.
+- В `Ticket#merge_to` в одной Transaction все Ticket::Article source получают touch и их `ticket_id` массово обновляется на target. Article rows не клонируются и не пересоздаются; их IDs сохраняются.
+- Следовательно, обычные Store records и raw-mail Store records остаются привязаны к прежним Article IDs. Так как сами Article перемещены по ticket_id, attachments физически не копируются и Store references не перепривязываются к новым Article. Это отличается от Split, где attachment content копируется в UploadCache для создания новой Article.
+- Merge также переносит Mentions (после удаления duplicates), Links (с устранением дубликатов и self-link), ExternalSync references, пересчитывает article_count, записывает history в обе заявки, создаёт внутреннюю merge Article на source и переводит source в merged state с system owner.
+- После commit запускается realtime Ticket::ArticleUpdates для target; EventBuffer добавляет события received_merge и merged_into. Ticket history cleanup при последующем удалении source меняет ссылки на replacement title.
+- Attachment download endpoint допускает исходный ticket id в случае merged Ticket, после чего авторизует фактический Article Ticket и проверяет membership Store id в attachments Article. Это сохраняет старые ссылки после merge при наличии прав.
+
+### 13.14. Legacy frontend/API consumers — подтверждённая часть inventory
+
+- Backbone model `App.TicketArticle` использует REST resource `/api/v1/ticket_articles`; legacy Ticket Zoom читает Article model и строит sidebar attachment list из `article.attachments`, дедуплицируя по Store::File id.
+- Legacy Article composer загружает файлы через `POST /api/v1/upload_caches/:form_id`, удаляет через `DELETE /api/v1/upload_caches/:form_id/items/:id`, а при отправке передаёт attachment references в Article create flow. Rich-text upload callbacks получают актуальный attachment list.
+- `TicketArticlesController` предоставляет Article index/show/by-ticket/create/update/destroy, clone attachments, attachment download, raw RFC822 download, CSV import, retry security processing и retry WhatsApp media download. Не все перечисленные endpoints относятся к базовому пользовательскому Ticket workflow.
+- `AttachmentsController` и `UploadCachesController` обслуживают общий upload/download flow. Наличие REST paths в legacy code подтверждено; полный поиск сторонних integrations и всех dynamic URL builders пока не закрыт.
+- GitHub code search не дал надёжных результатов по этой ветке (индекс ищет default branch); inventory собран по Git tree и чтению конкретных файлов stable-foundation. Не считать его исчерпывающим.
