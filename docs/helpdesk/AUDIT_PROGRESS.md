@@ -590,3 +590,35 @@ Attachment/storage: **основная модель хранения, upload cac
 
 **Статус этапа 9:** частично выполнен. Это продолжение аудита, не завершение Ticket audit. Функциональный код не менялся, RSpec не запускался.
 
+
+## Этап 9 (часть 2). ImportJob и Sequencer execution/restart — 2026-11-30
+
+**Объём:** read-only анализ `ImportJob`, AsyncImportJob, Import::Base/IntegrationBase, Import::Mixin::Sequence, Sequencer/State, model failure mixins, statistics units и ImportJob specs на stable base `7cee3241bdea4029fa03d6f7f5addcd0873219ac`. Код не менялся, тесты не запускались.
+
+### Подтверждённые механизмы
+
+1. `AsyncImportJob#perform` вызывает `ImportJob#start`; max run time — 7 дней. `after_create_commit` ставит background job только при `start_after_creation`.
+2. `ImportJob#start` сохраняет started_at, вызывает backend, перехватывает исключения в `result[:error]` и всегда устанавливает finished_at в ensure.
+3. `ImportJob#reschedule?` делегирует решение backend. `Import::IntegrationBase` возвращает true после restart notice; `Import::Base` по умолчанию возвращает false.
+4. `Import::Mixin::Sequence#process` очищает предыдущий result и запускает sequence заново. В изученном общем пути нет сохранения текущего unit/resource cursor; result нельзя трактовать как checkpoint.
+5. `ImportJob.cleanup_import_jobs` помечает незавершённые jobs interruption error, исключая записи, обновлённые после начала cleanup.
+6. `Sequencer#process` выполняет units по порядку в общем State. По умолчанию исключение из unit прерывает sequence и доходит до ImportJob.
+7. Model Create/Update/Save используют HandleFailure и преобразуют пойманное исключение в `exception` + `action: :failed`. Skip::Action может пропускать дальнейшие units для failed/skipped action. Это не retry.
+8. Statistics::Update аккумулирует diff в ImportJob.result и очищает diff; Statistics::Store сохраняет result не чаще чем раз в 10 секунд. Это прогресс/статистика, а не гарантированный per-resource checkpoint.
+9. Backend paths различаются: LDAP использует IntegrationBase + sequence mixin; Freshdesk/Kayako/Zendesk в просмотренных файлах наследуются от Import::Base; OTRS имеет отдельный threaded/factory importer.
+10. `spec/models/import_job_spec.rb` проверяет lifecycle timestamps, exception result, reschedule delegation, cleanup, queueing и dry-run. Тесты не запускались.
+
+### Существенное уточнение
+
+Ранее формулировка о том, что ImportJob backend «решает, как продолжить» после restart, нуждается в уточнении: это зависит от backend. Для IntegrationBase reschedule означает повторный запуск; sequence mixin сбрасывает result и начинает sequence с начала, а не продолжает с сохранённого шага. Для Import::Base default reschedule — false. OTRS отдельный.
+
+### Открытые задачи
+
+- [ ] Проследить backend registration/UI invocation для Freshdesk/Kayako/Zendesk и подтвердить, какие классы запускаются через ImportJob в production flow.
+- [ ] Проверить Freshdesk/Kayako/Zendesk full sequences: где именно статистика и resource iteration сохраняются, есть ли remote pagination cursor и что происходит при повторном запуске.
+- [ ] Проследить OTRS threaded importer: offset semantics, повторная обработка чанков, transaction boundaries и ошибки отдельных потоков.
+- [ ] Проверить background delayed job cleanup/reschedule integration и порядок вызова ImportJob.cleanup_import_jobs.
+- [ ] Полный Store owner inventory и REST/mobile consumer inventory остаются открытыми.
+- [ ] Запустить targeted RSpec и fault-injection tests в локальном окружении.
+
+**Статус этапа 9:** частично выполнен. Общий ImportJob/Sequencer control flow изучен статически; backend-specific recovery и полная инвентаризация ещё не закрыты. Никакие тесты не запускались.
